@@ -168,12 +168,16 @@ export class UIScene extends Phaser.Scene {
     if (gs.phase !== 'playing') g.fillStyle(0x000000, 0.62).fillRect(0, 0, 320, 200);
 
     // Bottom panel.
-    g.fillStyle(0x0c0c14).fillRect(0, STRIP_Y, 320, 200 - STRIP_Y);
-    g.fillStyle(0x3a3448).fillRect(0, STRIP_Y, 320, 1).fillStyle(0x1e1a28).fillRect(0, STRIP_Y + 1, 320, 1);
+    g.fillStyle(0x101c25).fillRect(0, STRIP_Y, 320, 200 - STRIP_Y);
+    g.fillStyle(0x704d31).fillRect(0, STRIP_Y, 320, 1).fillStyle(0xd0a85f).fillRect(0, STRIP_Y + 1, 320, 1);
+    g.fillStyle(0x294e57).fillRect(0, 198, 320, 1);
+    for (let x = 2; x < 320; x += 8) {
+      g.fillStyle(0xb38b50).fillTriangle(x, 199, x + 2, 197, x + 4, 199);
+    }
 
     this.speaker(g);
 
-    for (let i = 0; i < Math.min(player.maxHp, MAX_HP_ICONS); i++) this.triangle(8 + i * 10, 192, i < player.hp, 0xd04050, 0xff9aa8);
+    for (let i = 0; i < Math.min(player.maxHp, MAX_HP_ICONS); i++) this.jewel(8 + i * 10, 188, i < player.hp, 0xb63449, 0xffa4a8);
 
     // Guard health appears only while one is awake on the prince's screen.
     const sx = Math.floor(player.tx / SCREEN_TILES_W) * SCREEN_TILES_W;
@@ -181,12 +185,15 @@ export class UIScene extends Phaser.Scene {
     const foe = guards.find(
       (e) => e.hp > 0 && e.state !== 'idle' && e.tx >= sx && e.tx < sx + SCREEN_TILES_W && e.ty >= sy && e.ty < sy + SCREEN_TILES_H,
     );
-    if (foe) for (let i = 0; i < foe.hp; i++) this.triangle(312 - i * 10, 192, true, 0x4a5fa8, 0x9ab0ff);
+    if (foe) for (let i = 0; i < foe.hp; i++) this.jewel(312 - i * 10, 188, true, 0x396b9b, 0xa3d3ee);
 
     const now = this.time.now;
     this.updateMusic(gs, !!foe);
     if (now < this.messageUntil) this.strip.setText(this.message);
-    else if (gs.phase === 'playing' && timerVisible(timer.remaining)) this.strip.setText(`${formatTime(timer.remaining)} remaining`);
+    else if (gs.phase === 'playing' && timerVisible(timer.remaining)) {
+      this.strip.setText(`${formatTime(timer.remaining)} remaining`);
+      this.hourglass(160 - this.strip.displayWidth / 2 - 9, STRIP_Y + 8);
+    }
     else this.strip.setText('');
   }
 
@@ -204,16 +211,21 @@ export class UIScene extends Phaser.Scene {
     }
   }
 
-  /** An upward-pointing life marker; filled when the point is still there. */
-  private triangle(cx: number, bottom: number, filled: boolean, color: number, light: number): void {
+  /** A gilded diamond holding a ruby or sapphire; empty sockets remain visible. */
+  private jewel(cx: number, cy: number, filled: boolean, color: number, light: number): void {
     const g = this.gfx;
-    const top = bottom - 8;
-    g.fillStyle(0x000000).fillTriangle(cx - 5, bottom + 1, cx + 5, bottom + 1, cx, top - 1);
-    if (filled) {
-      g.fillStyle(color).fillTriangle(cx - 4, bottom, cx + 4, bottom, cx, top + 1);
-      g.fillStyle(light).fillTriangle(cx - 1, bottom - 2, cx - 3, bottom - 1, cx - 1, top + 3);
-    } else {
-      g.fillStyle(0x2a2430).fillTriangle(cx - 4, bottom, cx + 4, bottom, cx, top + 1);
-    }
+    g.fillStyle(0x6b482d).fillTriangle(cx, cy - 5, cx - 5, cy, cx, cy + 5).fillTriangle(cx, cy - 5, cx + 5, cy, cx, cy + 5);
+    g.fillStyle(0xd3ac68).fillTriangle(cx, cy - 4, cx - 4, cy, cx, cy + 4).fillTriangle(cx, cy - 4, cx + 4, cy, cx, cy + 4);
+    g.fillStyle(filled ? color : 0x302a31).fillTriangle(cx, cy - 3, cx - 3, cy, cx, cy + 3).fillTriangle(cx, cy - 3, cx + 3, cy, cx, cy + 3);
+    if (filled) g.fillStyle(light).fillTriangle(cx, cy - 2, cx - 2, cy, cx, cy);
+  }
+
+  private hourglass(x: number, y: number): void {
+    const g = this.gfx;
+    g.fillStyle(0x765034).fillRect(x - 3, y - 5, 7, 2).fillRect(x - 3, y + 4, 7, 2);
+    g.fillStyle(0xe3c27b).fillRect(x - 3, y - 5, 7, 1).fillRect(x - 3, y + 4, 7, 1);
+    g.fillStyle(0x75b9bc).fillTriangle(x - 2, y - 3, x + 3, y - 3, x, y + 1)
+      .fillTriangle(x, y + 1, x - 2, y + 4, x + 3, y + 4);
+    g.fillStyle(0xe5bc6b).fillTriangle(x - 1, y + 3, x + 2, y + 3, x, y + 1);
   }
 }

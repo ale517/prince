@@ -26,6 +26,18 @@ function hash(x: number, y: number, s: number): number {
   return (h >>> 0) / 4294967296;
 }
 
+function stoneNoise(x: number, y: number, scale: number, seed: number): number {
+  const gx = Math.floor(x / scale);
+  const gy = Math.floor(y / scale);
+  const fx = x / scale - gx;
+  const fy = y / scale - gy;
+  const u = fx * fx * (3 - 2 * fx);
+  const v = fy * fy * (3 - 2 * fy);
+  const top = hash(gx, gy, seed) * (1 - u) + hash(gx + 1, gy, seed) * u;
+  const bottom = hash(gx, gy + 1, seed) * (1 - u) + hash(gx + 1, gy + 1, seed) * u;
+  return top * (1 - v) + bottom * v;
+}
+
 class Canvas {
   readonly data: Uint8ClampedArray;
   constructor(
@@ -90,7 +102,7 @@ interface Bricks {
   stain?: number;
 }
 
-/** Running-bond masonry: bevelled bricks, per-brick tone, speckle and stains. */
+/** Running-bond masonry with weathered mineral grain and bevelled edges. */
 function bricks(c: Canvas, x0: number, y0: number, w: number, h: number, st: Bricks, shift = 0): void {
   const tone = st.tone ?? 0.24;
   const stain = st.stain ?? 0.14;
@@ -107,8 +119,13 @@ function bricks(c: Canvas, x0: number, y0: number, w: number, h: number, st: Bri
         color = mul(st.mortarColor, 0.85 + 0.3 * hash(x, y, st.seed + 3));
       } else {
         const n = hash(col, row, st.seed);
-        const f = 1 - tone / 2 + tone * n + (hash(x, y, st.seed + 1) - 0.5) * 0.1;
-        color = mul(st.base, f * (1 - stain / 2 + stain * hash(x >> 3, (y0 + y) >> 3, st.seed + 7)));
+        const grain = stoneNoise(x, y, 4, st.seed + 1);
+        const weather = stoneNoise(x, y0 + y, 12, st.seed + 7);
+        const fleck = hash(x, y, st.seed + 11);
+        const f = 1 - tone / 2 + tone * n + (grain - 0.5) * 0.22 + (fleck - 0.5) * 0.06;
+        color = mul(st.base, f * (1 - stain / 2 + stain * weather));
+        if (fleck > 0.97) color = mix(color, st.hi, 0.24);
+        else if (fleck < 0.035) color = mix(color, st.lo, 0.24);
         if (ly === st.mortar) color = mix(color, st.hi, 0.6);
         else if (lx === st.mortar) color = mix(color, st.hi, 0.3);
         else if (ly === st.bh - 1) color = mix(color, st.lo, 0.55);
@@ -143,9 +160,9 @@ function block(c: Canvas, x: number, y: number, w: number, h: number, base: numb
   }
 }
 
-const BACK: Bricks = { bw: 16 * S, bh: 8 * S, mortar: 2, base: 0x34384f, mortarColor: 0x161722, hi: 0x4a4f6c, lo: 0x1e2030, seed: 11, tone: 0.2, stain: 0.2 };
-const WALL: Bricks = { bw: 16 * S, bh: 8 * S, mortar: 2, base: 0x6b6f8c, mortarColor: 0x2a2b3a, hi: 0xa4a9c8, lo: 0x3a3c52, seed: 23, tone: 0.28, stain: 0.18 };
-const FLOOR: Bricks = { bw: 16 * S, bh: 8 * S, mortar: 2, base: 0xa38c5e, mortarColor: 0x4a3c26, hi: 0xd2bc88, lo: 0x5e4e32, seed: 37, tone: 0.22, stain: 0.1 };
+const BACK: Bricks = { bw: 16 * S, bh: 8 * S, mortar: 2, base: 0x594b45, mortarColor: 0x302a31, hi: 0x786654, lo: 0x393039, seed: 11, tone: 0.16, stain: 0.13 };
+const WALL: Bricks = { bw: 4 * S, bh: 2 * S, mortar: 1, base: 0xb69a70, mortarColor: 0x796343, hi: 0xe7c995, lo: 0x8c704d, seed: 23, tone: 0.12, stain: 0.08 };
+const FLOOR: Bricks = { bw: 4 * S, bh: 4 * S, mortar: 1, base: 0xb49b71, mortarColor: 0x79613e, hi: 0xe2c895, lo: 0x806946, seed: 37, tone: 0.16, stain: 0.08 };
 
 export function backWall(variant: number): Img {
   const c = new Canvas(TILE_PX, TILE_PX);
@@ -157,8 +174,8 @@ export function wall(variant: number): Img {
   const c = new Canvas(TILE_PX, TILE_PX);
   bricks(c, 0, 0, TILE_PX, TILE_PX, { ...WALL, seed: WALL.seed + variant * 5 }, variant * 12);
   // A few weathering cracks and a darker inner edge so neighbouring blocks read as one mass.
-  crack(c, 14 + variant * 18, 4 + variant * 7, 22, variant + 40, mul(WALL.mortarColor, 1.1));
-  if (variant % 2 === 0) crack(c, 70 - variant * 6, 50, 16, variant + 60, mul(WALL.mortarColor, 1.1));
+  crack(c, 14 + variant * 18, 4 + variant * 7, 10, variant + 40, mul(WALL.mortarColor, 1.15));
+  if (variant % 2 === 0) crack(c, 70 - variant * 6, 50, 8, variant + 60, mul(WALL.mortarColor, 1.15));
   return c.img();
 }
 
@@ -166,7 +183,7 @@ export function wall(variant: number): Img {
 export function floor(variant: number, loose = false): Img {
   const c = new Canvas(TILE_PX, FLOOR_H);
   const face = loose ? { ...FLOOR, base: 0xb09868, mortarColor: 0x3a2e1c, seed: 51 } : { ...FLOOR, seed: FLOOR.seed + variant * 5 };
-  bricks(c, 0, 0, TILE_PX, 8 * S, { ...face, bh: 8 * S }, variant * 20);
+  bricks(c, 0, 0, TILE_PX, 8 * S, face, variant * 20);
   for (let x = 0; x < TILE_PX; x++) {
     const n = hash(x, 0, 5);
     c.px(x, 0, mix(0xf0dfae, 0xd6c18a, n));
@@ -304,9 +321,288 @@ export function exitDoor(open: boolean): Img {
 export function torch(): Img {
   const c = new Canvas(6 * S, 16 * S);
   const cx = 3 * S;
-  block(c, cx - 4, 4 * S + 4, 8, 4 * S, 0x6a6a7a, 0xb0b0c0, 0x2a2a34, 31); // cup
-  block(c, cx - 2, 8 * S + 3, 4, 7 * S, 0x6a4424, 0xa87444, 0x2e1c0c, 32); // handle
-  block(c, cx - 6, 14 * S, 12, 2 * S, 0x6a6a7a, 0xb0b0c0, 0x2a2a34, 33); // wall bracket
+  for (let y = 9 * S; y < 15 * S; y++) {
+    for (let x = 0; x < c.w; x++) {
+      const d = Math.abs(x - cx) + Math.abs(y - 12 * S) * 0.8;
+      if (d < 7) c.px(x, y, d > 5 ? 0x182b30 : d > 2 ? 0x426e6b : 0x78b5aa);
+    }
+  }
+  block(c, cx - 2, 8 * S, 4, 7 * S, 0x344c4c, 0x80afa2, 0x192c30, 32);
+  for (let y = 5 * S; y < 9 * S; y++) {
+    const half = Math.max(2, 7 - Math.floor((y - 5 * S) / 3));
+    for (let x = cx - half; x <= cx + half; x++) {
+      const color = x === cx - half || x === cx + half ? 0x1b3135 : x < cx ? 0x619c91 : 0x345f60;
+      c.px(x, y, color);
+    }
+  }
+  c.rect(cx - 7, 5 * S, 15, 2, 0x91c5b4);
+  c.rect(cx - 3, 7 * S, 7, 1, 0xa0d4c3);
+  c.px(cx, 12 * S, 0xa0d4c3);
+  return c.img();
+}
+
+/** A pointed stone arch with leaded, coloured glass; the surrounding pixels stay transparent. */
+export function stainedWindow(): Img {
+  const w = 28 * S;
+  const h = 78 * S;
+  const c = new Canvas(w, h);
+  const inside = (x: number, y: number, inset: number): boolean => {
+    if (y < inset || y >= h - inset) return false;
+    const half = w / 2 - inset;
+    const arch = Math.min(1, (y - inset) / (18 * S));
+    return Math.abs(x + 0.5 - w / 2) <= half * arch;
+  };
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!inside(x, y, 0)) continue;
+      if (!inside(x, y, 2 * S)) {
+        c.px(x, y, x < w / 2 ? 0xaaa9ad : 0x686b78);
+      } else if (!inside(x, y, 3 * S)) {
+        c.px(x, y, 0x242536);
+      } else {
+        const row = Math.floor(y / (12 * S));
+        const side = x < w / 2 ? 0 : 1;
+        const colors = [0x377b9c, 0xa53f50, 0xc99550, 0x526da4];
+        let color = colors[(row + side * 2) % colors.length]!;
+        const diamond = Math.abs(x - w / 2) / S + Math.abs((y / S % 12) - 6);
+        if (Math.abs(diamond - 5) < 0.6 || Math.abs(x - w / 2) < S * 0.55 || y % (12 * S) < S) color = 0x252b3b;
+        const rose = Math.hypot(x - w / 2, y - 22 * S) / S;
+        if (rose < 5) {
+          color = rose > 4 || Math.abs(x - w / 2) < S * 0.5 || Math.abs(y - 22 * S) < S * 0.5
+            ? 0x303044
+            : rose < 1.5 ? 0xf0cd78 : 0x9a5272;
+        }
+        c.px(x, y, mul(color, 0.9 + 0.15 * hash(x >> 2, y >> 2, 114)));
+      }
+    }
+  }
+  return c.img();
+}
+
+export function windowCurtains(): Img {
+  const c = new Canvas(48 * S, 86 * S);
+  for (let y = 0; y < c.h; y++) {
+    for (let x = 0; x < c.w; x++) {
+      const side = Math.min(x, c.w - 1 - x) / S;
+      const yy = y / S;
+      const tie = Math.max(0, 1 - Math.abs(yy - 51) / 18);
+      const width = 8.5 - tie * 3 + Math.max(0, yy - 65) * 0.12;
+      const valance = 4 + 3 * (1 + Math.cos(x / (4 * S))) / 2;
+      if (yy > valance && side > width) continue;
+      let color = side < 1 ? 0x4f2434 : side < width - 1 ? 0x8e354b : 0xb45a60;
+      if (yy <= valance) color = 0x91364c;
+      if (yy <= valance && yy > valance - 1) color = 0xe3bb71;
+      if (yy > 8 && side < width - 1 && Math.floor(side) % 3 === 1) color = 0xa74755;
+      if (yy >= 50 && yy < 52 && side <= width) color = 0xe3bb71;
+      if (yy > 80 && side <= width && Math.floor(side) % 2 === 0) color = 0xc99d5c;
+      c.px(x, y, color);
+    }
+  }
+  return c.img();
+}
+
+export function wallCarpet(): Img {
+  const w = 30 * S;
+  const h = 70 * S;
+  const c = new Canvas(w, h);
+  for (let y = 2 * S; y < 65 * S; y++) {
+    for (let x = 2 * S; x < w - 2 * S; x++) {
+      const edge = Math.min(x - 2 * S, w - 2 * S - 1 - x, y - 2 * S, 65 * S - 1 - y);
+      const diamond = Math.abs(x - w / 2) / S + Math.abs(y - 33 * S) / (2 * S);
+      let color = 0x7d263c;
+      if (edge < S) color = 0x3e2131;
+      else if (edge < 3 * S) color = ((x + y) % (4 * S) < 2 * S) ? 0xd7ac61 : 0x664c39;
+      else if (Math.abs(diamond - 8) < 1) color = 0xe6bc70;
+      else if (diamond < 7) color = 0x305b74;
+      if (diamond < 3) color = 0xd4a15b;
+      if (edge >= 3 * S && diamond >= 9 && (Math.floor(x / (4 * S)) + Math.floor(y / (5 * S))) % 2 === 0) color = 0x9c3d4c;
+      c.px(x, y, mul(color, 0.94 + 0.12 * hash(x >> 2, y >> 2, 201)));
+    }
+  }
+  for (let x = 4 * S; x < w - 4 * S; x += 4 * S) c.rect(x, 65 * S, S, 3 * S, 0xd7ac61);
+  c.rect(S, S, w - 2 * S, S, 0xb48b4e);
+  return c.img();
+}
+
+export function goldOrnament(): Img {
+  const size = 18 * S;
+  const c = new Canvas(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x + 0.5 - size / 2) / S;
+      const dy = (y + 0.5 - size / 2) / S;
+      const radius = Math.hypot(dx, dy);
+      const diamond = Math.abs(dx) + Math.abs(dy);
+      if ((radius > 6.3 && radius < 7.3) || Math.abs(diamond - 6) < 0.6 || radius < 1.5) {
+        c.px(x, y, dy < 0 ? 0xf0cd79 : 0xb6853f);
+      }
+    }
+  }
+  return c.img();
+}
+
+/** A repeating border of glazed diamonds framed by carved stone and gold. */
+export function mosaicFrieze(): Img {
+  const c = new Canvas(TILE_PX, 10 * S);
+  for (let y = 0; y < c.h; y++) {
+    for (let x = 0; x < c.w; x++) {
+      const dx = Math.abs((x % (8 * S)) - 4 * S + 0.5);
+      const dy = Math.abs(y - 5 * S + 0.5);
+      let color = 0x742f3c;
+      if (y < S || y >= 9 * S) color = 0xe4c580;
+      else if (y < 2 * S || y >= 8 * S) color = 0x9d713e;
+      else if (dx + dy < 3.2 * S) color = 0xd4ad6a;
+      if (y >= 2 * S && y < 8 * S && dx + dy < 1.8 * S) color = 0x2d687d;
+      if (y >= 2 * S && y < 8 * S && dx < 0.55 * S && dy < 0.55 * S) color = 0xf4daa1;
+      c.px(x, y, color);
+    }
+  }
+  return c.img();
+}
+
+/** Repeating blue-and-ivory geometric tilework for the decorative upper walls. */
+export function palaceTile(): Img {
+  const c = new Canvas(TILE_PX, TILE_PX);
+  for (let y = 0; y < c.h; y++) {
+    for (let x = 0; x < c.w; x++) {
+      const dx = Math.abs((x % (8 * S)) / S - 4);
+      const dy = Math.abs((y % (8 * S)) / S - 4);
+      const diamond = dx + dy;
+      let color = 0x315b70;
+      if (Math.abs(diamond - 3.5) < 0.35) color = 0x9bb7ad;
+      else if (diamond < 1.1) color = 0xd2c7a6;
+      else if (diamond < 2.2 && (dx < 0.4 || dy < 0.4)) color = 0x75a5ab;
+      c.px(x, y, mul(color, 0.96 + 0.08 * hash(x >> 2, y >> 2, 220)));
+    }
+  }
+  return c.img();
+}
+
+/** A narrow ornamental pilaster, drawn behind the room's furnishings. */
+export function wallPilaster(): Img {
+  const c = new Canvas(14 * S, 96 * S);
+  for (let y = 0; y < c.h; y++) {
+    for (let x = 0; x < c.w; x++) {
+      const edge = Math.min(x, c.w - 1 - x);
+      const dy = Math.abs((y % (18 * S)) - 9 * S);
+      let color = edge < S ? 0x42343a : edge < 2 * S ? 0x987040 : edge < 3 * S ? 0xe1bd76 : 0x4a5860;
+      if (edge >= 3 * S && (x % (3 * S)) < S) color = 0x758087;
+      if (edge >= 3 * S && dy < 2 * S) color = 0xb8894d;
+      if (edge >= 5 * S && dy < S) color = 0xf0d18a;
+      c.px(x, y, color);
+    }
+  }
+  block(c, 0, 0, c.w, 3 * S, 0xc49b5b, 0xf3d797, 0x63442e, 241);
+  block(c, S, 3 * S, c.w - 2 * S, 3 * S, 0x917047, 0xe5c882, 0x453636, 242);
+  block(c, S, 90 * S, c.w - 2 * S, 3 * S, 0x917047, 0xe5c882, 0x453636, 243);
+  block(c, 0, 93 * S, c.w, 3 * S, 0xc49b5b, 0xf3d797, 0x63442e, 244);
+  return c.img();
+}
+
+export function wallFountain(): Img {
+  const w = 30 * S;
+  const h = 52 * S;
+  const c = new Canvas(w, h);
+  for (let y = 0; y < 46 * S; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!inArch(x, y, w, 46 * S, 0)) continue;
+      let color = 0xb5aa94;
+      if (!inArch(x, y, w, 46 * S, S)) color = 0x665144;
+      else if (!inArch(x, y, w, 46 * S, 2 * S)) color = 0xd5b87f;
+      else if (inArch(x, y, w, 46 * S, 4 * S)) {
+        const period = 6 * S;
+        const dx = Math.abs((x % period) - period / 2);
+        const dy = Math.abs((y % period) - period / 2);
+        const diamond = Math.abs(dx + dy - 2 * S) < 1;
+        const star = (dx < S / 2 && dy < 2 * S) || (dy < S / 2 && dx < 2 * S);
+        color = mul(0x246079, 0.92 + 0.16 * hash(x >> 2, y >> 2, 250));
+        if (diamond || star) color = 0xc8ab69;
+        if (dx < S / 2 && dy < S / 2) color = 0xe7d59e;
+      } else {
+        color = 0x408b94;
+      }
+      c.px(x, y, color);
+    }
+  }
+  for (let y = 17 * S; y < 23 * S; y++) {
+    for (let x = 12 * S; x < 18 * S; x++) {
+      const d = Math.hypot(x - 15 * S, y - 20 * S);
+      if (d < 3 * S) c.px(x, y, d > 2 * S ? 0x765034 : d > S ? 0xd0a457 : 0x70472f);
+    }
+  }
+  c.rect(14 * S, 21 * S, 2 * S, S, 0xe8c777);
+  c.rect(14 * S, 22 * S, 2 * S, 18 * S, 0x7cc8d0);
+  c.rect(15 * S, 23 * S, 1, 16 * S, 0xe4f6e8);
+  for (let y = 39 * S; y < 47 * S; y++) {
+    const width = Math.max(4 * S, 13 * S - Math.floor((y - 39 * S) * 0.9));
+    c.rect(Math.floor(w / 2 - width), y, 2 * width, 1, y < 40 * S ? 0xe6d4ad : y < 41 * S ? 0x4296a5 : 0xb9a687);
+  }
+  c.rect(8 * S, 42 * S, 14 * S, 1, 0xe1c38a);
+  for (let x = 9 * S; x < 21 * S; x += 3 * S) c.rect(x, 43 * S, S, S, 0x41858c);
+  block(c, 10 * S, 47 * S, 10 * S, 3 * S, 0x9e9585, 0xded5bf, 0x675e56, 252);
+  block(c, 7 * S, 50 * S, 16 * S, 2 * S, 0x9e9585, 0xded5bf, 0x675e56, 253);
+  return c.img();
+}
+
+export function wallArch(): Img {
+  const c = new Canvas(128 * S, 96 * S);
+  const inside = (x: number, y: number, inset: number): boolean => {
+    const top = 5 * S + inset;
+    const spring = 46 * S;
+    if (y < top || y >= c.h - 2 * S) return false;
+    const half = c.w / 2 - 7 * S - inset;
+    const slope = Math.min(1, (y - top) / (spring - top));
+    const scallop = 1.4 * S * Math.sin(slope * Math.PI * 8) * Math.sin(slope * Math.PI);
+    return Math.abs(x + 0.5 - c.w / 2) <= half * Math.sqrt(slope) + scallop;
+  };
+  for (let y = 0; y < c.h; y++) {
+    for (let x = 0; x < c.w; x++) {
+      if (!inside(x, y, 0) || inside(x, y, 5 * S)) continue;
+      let color = 0x926b43;
+      if (!inside(x, y, S)) color = 0x4f3d37;
+      else if (!inside(x, y, 2 * S)) color = 0xe9ca89;
+      else if (inside(x, y, 4 * S)) color = 0xf0d49a;
+      if (inside(x, y, 2 * S) && !inside(x, y, 3 * S) && (x + y) % (5 * S) < S) color = 0xf3da9f;
+      c.px(x, y, color);
+    }
+  }
+  for (const center of [19 * S, 109 * S]) {
+    const cy = 19 * S;
+    for (let dy = -8 * S; dy <= 8 * S; dy++) {
+      for (let dx = -8 * S; dx <= 8 * S; dx++) {
+        const radius = Math.hypot(dx, dy) / S;
+        const petals = 4.5 + 1.5 * Math.cos(8 * Math.atan2(dy, dx));
+        if (Math.abs(radius - petals) < 0.5 || Math.abs(radius - 7) < 0.35 || radius < 1.2) {
+          c.px(center + dx, cy + dy, radius < 1.2 ? 0xf2d89e : 0xc49b61);
+        }
+      }
+    }
+  }
+  for (const x of [3 * S, c.w - 11 * S]) {
+    block(c, x, 44 * S, 8 * S, 2 * S, 0xb38a51, 0xf3d99e, 0x604536, 261);
+    block(c, x, 90 * S, 8 * S, 3 * S, 0xb38a51, 0xf3d99e, 0x604536, 262);
+  }
+  return c.img();
+}
+
+export function mosaicPanel(): Img {
+  const c = new Canvas(24 * S, 24 * S);
+  const mid = c.w / 2;
+  for (let y = 0; y < c.h; y++) {
+    for (let x = 0; x < c.w; x++) {
+      const edge = Math.min(x, y, c.w - 1 - x, c.h - 1 - y);
+      if (edge < S) continue;
+      const dx = Math.abs(x + 0.5 - mid) / S;
+      const dy = Math.abs(y + 0.5 - mid) / S;
+      let color = 0x25445a;
+      if (edge < 2 * S) color = 0xc49c66;
+      else if (edge < 3 * S) color = 0x743c42;
+      else if (Math.max(dx, dy) < 6 && dx + dy < 8.5) color = 0x55a6a6;
+      if (dx + dy < 4.7) color = 0xc47755;
+      if (Math.max(dx, dy) < 1.4) color = 0xf0cd85;
+      c.px(x, y, color);
+    }
+  }
   return c.img();
 }
 
@@ -325,6 +621,16 @@ export interface Environment {
   exitShut: Img;
   exitOpen: Img;
   torch: Img;
+  window: Img;
+  curtains: Img;
+  carpet: Img;
+  ornament: Img;
+  frieze: Img;
+  pilaster: Img;
+  mosaic: Img;
+  palace: Img;
+  fountain: Img;
+  arch: Img;
 }
 
 export function buildEnvironment(): Environment {
@@ -342,6 +648,16 @@ export function buildEnvironment(): Environment {
     exitShut: exitDoor(false),
     exitOpen: exitDoor(true),
     torch: torch(),
+    window: stainedWindow(),
+    curtains: windowCurtains(),
+    carpet: wallCarpet(),
+    ornament: goldOrnament(),
+    frieze: mosaicFrieze(),
+    pilaster: wallPilaster(),
+    mosaic: mosaicPanel(),
+    palace: palaceTile(),
+    fountain: wallFountain(),
+    arch: wallArch(),
   };
 }
 

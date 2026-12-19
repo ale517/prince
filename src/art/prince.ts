@@ -3,9 +3,12 @@ import type { Run } from './pixelBuffer';
 import { normalizeFrame, spriteFor } from './princePose';
 import type { Pose, V } from './princePose';
 import type { PlayerState } from '../player';
+import { FALL_TICKS_PER_ROW } from '../player/constants';
 
-/** Device pixels per logical pixel: sprites carry 3x the detail of the 320x200 world grid. */
+/** Device pixels per logical pixel for environment textures. */
 export const SCALE = 3;
+/** Fighters carry extra detail independently of the environment textures. */
+export const SPRITE_SCALE = 6;
 /** Canvas size and the point inside it that is "on the ground under the feet", in logical px. */
 export const SPRITE_W = 64;
 export const SPRITE_H = 64;
@@ -40,6 +43,12 @@ export const C = {
   metalShade: 23,
   metalLight: 24,
   pantsLight: 25,
+  vest: 26,
+  vestShade: 27,
+  vestLight: 28,
+  wrap: 29,
+  wrapShade: 30,
+  wrapLight: 31,
 } as const;
 
 /** Original placeholder palette (not taken from the 1989 game). */
@@ -48,19 +57,19 @@ export const PALETTE: Record<number, number> = {
   [C.skin]: 0xe3a76f,
   [C.skinShade]: 0xb97b4d,
   [C.skinLight]: 0xf6cc9c,
-  [C.tunic]: 0xece7d6,
-  [C.tunicShade]: 0xbdb59e,
-  [C.tunicLight]: 0xfffcf0,
-  [C.sash]: 0xc0392b,
-  [C.sashShade]: 0x8a2a20,
+  [C.tunic]: 0xded8c8,
+  [C.tunicShade]: 0x9f988a,
+  [C.tunicLight]: 0xf0eadb,
+  [C.sash]: 0xa94337,
+  [C.sashShade]: 0x702e27,
   [C.shoe]: 0x6b4430,
   [C.shoeLight]: 0x94603f,
   [C.hair]: 0x2b1b16,
   [C.gem]: 0x3aa0e8,
   [C.gemLight]: 0xc8ecff,
-  [C.pants]: 0xe2ddc9,
-  [C.pantsShade]: 0xa8a28b,
-  [C.pantsLight]: 0xf6f2e2,
+  [C.pants]: 0xe9e5d5,
+  [C.pantsShade]: 0xa39e91,
+  [C.pantsLight]: 0xfffaeb,
   [C.blade]: 0xdde3ee,
   [C.bladeShade]: 0x8e98ad,
   [C.hilt]: 0xf5c542,
@@ -69,19 +78,28 @@ export const PALETTE: Record<number, number> = {
   [C.metal]: 0x9aa3b5,
   [C.metalShade]: 0x5d6578,
   [C.metalLight]: 0xdfe6f2,
+  [C.vest]: 0xc69257,
+  [C.vestShade]: 0x875b3b,
+  [C.vestLight]: 0xe4b879,
+  [C.wrap]: 0x304b75,
+  [C.wrapShade]: 0x1e304d,
+  [C.wrapLight]: 0x8097ad,
 };
 
-/** The guard wears darker clothes, a steel cap and a different build, drawn by the same rasterizer. */
+/** The guard uses blue cloth, bronze armor and a red helmet. */
 export const GUARD_PALETTE: Record<number, number> = {
   ...PALETTE,
-  [C.tunic]: 0x9a3535,
-  [C.tunicShade]: 0x6a2222,
-  [C.tunicLight]: 0xc45050,
-  [C.pants]: 0x3f4468,
-  [C.pantsShade]: 0x2a2d44,
-  [C.pantsLight]: 0x5a6190,
-  [C.sash]: 0xe0b040,
-  [C.sashShade]: 0xa07a20,
+  [C.tunic]: 0x315773,
+  [C.tunicShade]: 0x1d394f,
+  [C.tunicLight]: 0x547e92,
+  [C.pants]: 0xc9bb95,
+  [C.pantsShade]: 0x8e8063,
+  [C.pantsLight]: 0xe5d8b6,
+  [C.sash]: 0x9d3e2e,
+  [C.sashShade]: 0x62271f,
+  [C.metal]: 0xb78449,
+  [C.metalShade]: 0x714b2d,
+  [C.metalLight]: 0xdfb472,
   [C.skin]: 0xc98a58,
   [C.skinShade]: 0x9a6339,
   [C.skinLight]: 0xe0a676,
@@ -131,11 +149,11 @@ export interface Raster {
 
 export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
   const guard = look === 'guard';
-  const pb = new PixelBuffer(SPRITE_W, SPRITE_H, SCALE);
+  const pb = new PixelBuffer(SPRITE_W, SPRITE_H, SPRITE_SCALE);
   const hip = toPx(pose.hip);
   const chest = toPx(pose.chest);
   const head = toPx(pose.head);
-  const shoulder: V = [chest[0], chest[1] + 1.5];
+  const shoulder: V = guard ? [chest[0], chest[1] + 1.5] : [chest[0] - 1.3, chest[1] - 0.7];
   const bulk = guard ? 1.18 : 1;
 
   /** A limb segment lit from the front-top: the shade colour shows as a crescent underneath. */
@@ -147,30 +165,33 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
 
   const leg = (foot: V, base: number, shade: number, light: number, front: boolean): void => {
     const f = toPx(foot);
-    const { joint: rawJoint, end } = solveLimb(hip, [f[0], f[1] - 1.5], THIGH, SHIN, [LEG_BEND[0], -LEG_BEND[1]]);
+    const target: V = [f[0], f[1] - 1.5];
+    // Let loose cloth straighten when standing, while retaining full reach during a stride.
+    const length = Math.min(THIGH, Math.max(6.5, Math.hypot(target[0] - hip[0], target[1] - hip[1]) * 0.505));
+    const { joint: rawJoint, end } = solveLimb(hip, target, guard ? THIGH : length, guard ? SHIN : length, [LEG_BEND[0], -LEG_BEND[1]]);
     const joint: V = [rawJoint[0], Math.min(rawJoint[1], ORIGIN_Y - 2)]; // knees never sink into the floor
-    // Baggy trousers: wide thigh, tapering shin, gathered at the ankle.
-    seg(hip, joint, 4.5 * bulk, base, shade, front ? light : undefined);
-    seg(joint, end, 3.1 * bulk, base, shade, front ? light : undefined);
-    if (front) {
-      // A fold across the knee gives the cloth some weight.
+    if (guard) {
+      seg(hip, joint, 4.5 * bulk, base, shade, front ? light : undefined);
+      seg(joint, end, 3.1 * bulk, base, shade, front ? light : undefined);
+    } else {
+      const hem = lerp(joint, end, 0.7);
+      seg(hip, joint, 5.5, base, shade, front ? light : undefined);
+      seg(joint, hem, 4.8, base, shade, front ? light : undefined);
+    }
+    if (guard && front) {
       pb.line(joint[0] - 1.6, joint[1] + 0.2, joint[0] + 1.2, joint[1] + 0.9, 0.35, shade);
     }
-    const ankle = lerp(joint, end, 0.84);
     if (guard) {
       // Tall leather boots instead of cuffs.
       const top = lerp(joint, end, 0.4);
       seg(top, end, 3.5, C.shoe, C.outline, front ? C.shoeLight : undefined);
       pb.line(top[0] - 1.6, top[1], top[0] + 1.6, top[1] - 0.3, 0.6, C.shoeLight);
-    } else {
-      pb.disc(ankle[0], ankle[1], 1.8, shade);
-      pb.disc(ankle[0] + 0.2, ankle[1] - 0.2, 1.4, front ? C.pantsShade : shade);
-      if (front) {
-        // Gold-trimmed ankle cuff and a seam down the outer thigh.
-        pb.line(ankle[0] - 1.7, ankle[1] + 0.9, ankle[0] + 1.7, ankle[1] + 0.6, 0.4, C.hiltShade);
-        pb.line(ankle[0] - 1.6, ankle[1] - 0.2, ankle[0] + 1.6, ankle[1] - 0.5, 0.3, C.hilt);
-        pb.line(lerp(hip, joint, 0.25)[0] - 1.4, lerp(hip, joint, 0.25)[1] + 0.6, joint[0] - 1.2, joint[1] + 0.6, 0.3, shade);
-      }
+    } else if (front) {
+      const upperFold = lerp(hip, joint, 0.45);
+      const lowerFold = lerp(joint, end, 0.55);
+      pb.line(upperFold[0] - 1.2, upperFold[1] - 0.5, joint[0] - 1.0, joint[1] + 0.4, 0.35, shade);
+      pb.line(joint[0] + 0.3, joint[1] + 0.5, lowerFold[0] + 0.8, lowerFold[1], 0.3, shade);
+      pb.line(lowerFold[0] - 0.8, lowerFold[1] - 0.7, lowerFold[0] - 0.2, lowerFold[1] + 0.4, 0.35, light);
     }
     if (guard && front) {
       // Boot strap with a small buckle, and a stripe on the trousers.
@@ -179,10 +200,15 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
       pb.disc(strap[0] + 0.9, strap[1] - 0.2, 0.5, C.hilt);
       pb.line(lerp(hip, joint, 0.2)[0] - 1.5, lerp(hip, joint, 0.2)[1] + 0.5, joint[0] - 1.3, joint[1] + 0.7, 0.35, C.pantsLight);
     }
-    // Shoe with a curled toe.
-    pb.line(f[0] - 1.4, f[1] - 0.9, f[0] + 3, f[1] - 0.9, 2.4, C.shoe);
-    pb.disc(f[0] + 3.6, f[1] - (guard ? 1.2 : 1.9), 0.9, C.shoe);
-    pb.line(f[0] - 0.8, f[1] - 1.6, f[0] + 2.6, f[1] - 1.7, 0.4, C.shoeLight);
+    // Planted shoes stay flat. A raised foot points the toe down instead of hovering level.
+    const toeDrop = Math.min(2.2, Math.max(0, ORIGIN_Y - f[1]) * 0.4);
+    if (guard) {
+      pb.line(f[0] - 1.3, f[1] - 0.9, f[0] + 3, f[1] - 0.9 + toeDrop, 2.3, C.shoe);
+      pb.disc(f[0] + 3.4, f[1] - 1.1 + toeDrop, 0.85, C.shoe);
+      pb.line(f[0] - 0.7, f[1] - 1.5, f[0] + 2.4, f[1] - 1.5 + toeDrop * 0.65, 0.4, C.shoeLight);
+    } else {
+      pb.line(f[0] - 1, f[1] - 0.6, f[0] + 2.3, f[1] - 0.6 + toeDrop, 1.2, C.shoe);
+    }
   };
 
   const arm = (hand: V, front: boolean): void => {
@@ -192,77 +218,67 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
     const skin = front ? C.skin : C.skinShade;
     const skinShade = C.skinShade;
     if (guard) {
-      // Sleeveless: bare, muscular arms with a steel pauldron and bracer.
-      seg(shoulder, joint, 3.7, skin, skinShade, front ? C.skinLight : undefined);
-      seg(joint, end, 2.7, skin, skinShade, front ? C.skinLight : undefined);
-      pb.disc(shoulder[0], shoulder[1] - 0.4, 2.5, C.metalShade);
-      pb.disc(shoulder[0] + 0.2, shoulder[1] - 0.7, 2.0, front ? C.metal : C.metalShade);
-      if (front) pb.disc(shoulder[0] + 0.5, shoulder[1] - 1.1, 0.7, C.metalLight);
+      seg(shoulder, joint, 3.7, C.tunic, C.tunicShade, front ? C.tunicLight : undefined);
+      seg(joint, end, 2.8, C.tunic, C.tunicShade, front ? C.tunicLight : undefined);
+      pb.disc(shoulder[0], shoulder[1] - 0.4, 2.2, C.metalShade);
+      pb.disc(shoulder[0] + 0.2, shoulder[1] - 0.7, 1.6, C.metal);
       const wrist = lerp(joint, end, 0.62);
-      seg(lerp(joint, end, 0.4), wrist, 3.0, C.metalShade, C.outline, front ? C.metal : undefined);
+      seg(lerp(joint, end, 0.55), wrist, 3.0, C.sash, C.sashShade, front ? C.metal : undefined);
     } else {
-      const sleeve = front ? C.tunic : C.tunicShade;
-      seg(shoulder, joint, 3.5, sleeve, C.tunicShade, front ? C.tunicLight : undefined); // puffy sleeve
-      pb.line(joint[0] - 0.8, joint[1] - 0.2, joint[0] + 1.2, joint[1] + 0.5, 0.35, C.tunicShade);
-      // Gold-edged cuff where the sleeve ends and a seam along the shoulder.
-      const cuff = lerp(joint, end, 0.14);
-      pb.line(cuff[0] - 1.4, cuff[1] + 0.3, cuff[0] + 1.4, cuff[1] - 0.2, 0.45, C.hilt);
-      if (front) pb.line(shoulder[0] - 0.4, shoulder[1] - 1.2, joint[0] - 0.4, joint[1] + 0.8, 0.3, C.tunicShade);
-      seg(joint, end, 2.1, skin, skinShade, front ? C.skinLight : undefined);
-      const wrist = lerp(joint, end, 0.72);
-      pb.disc(wrist[0], wrist[1], 1.3, C.hilt); // gold bracelet
-      pb.disc(wrist[0] + 0.25, wrist[1] - 0.25, 0.85, C.hiltShade);
+      seg(shoulder, joint, 4.0, front ? C.vest : C.vestShade, C.vestShade, front ? C.vestLight : undefined);
+      seg(joint, end, 3.4, front ? C.vest : C.vestShade, C.vestShade, front ? C.vestLight : undefined);
+      const cuff = lerp(joint, end, 0.86);
+      pb.disc(cuff[0], cuff[1], 1.7, C.wrapShade);
+      pb.disc(cuff[0] + 0.2, cuff[1] - 0.2, 1.3, C.wrap);
+      if (front) {
+        pb.line(shoulder[0] - 0.5, shoulder[1] + 0.4, joint[0] - 0.5, joint[1] + 0.4, 0.35, C.vestShade);
+      }
     }
     // Hand: a fist with a thumb ridge.
-    pb.disc(end[0], end[1], 1.5, skin);
-    pb.disc(end[0] + 0.3, end[1] - 0.35, 1.0, front ? C.skinLight : skin);
-    pb.line(end[0] - 0.2, end[1] + 0.2, end[0] + 1.0, end[1] + 0.2, 0.3, skinShade);
+    pb.disc(end[0], end[1], guard ? 1.5 : 1.15, skin);
+    pb.disc(end[0] + 0.3, end[1] - 0.35, guard ? 1.0 : 0.65, front ? C.skinLight : skin);
+    pb.line(end[0] - 0.2, end[1] + 0.2, end[0] + (guard ? 1.0 : 0.6), end[1] + 0.2, 0.3, skinShade);
   };
 
   // Back to front so the near limbs overlap the far ones.
   arm(pose.handB, false);
-  leg(pose.footB, C.pantsShade, C.pantsShade, C.pantsShade, false);
+  leg(pose.footB, guard ? C.pantsShade : C.vestShade, guard ? C.pantsShade : C.vestShade, C.vestShade, false);
 
   // Torso: shaded back, lit front, with a collar opening.
-  const tw = guard ? 8.0 : 6.6;
-  pb.line(hip[0], hip[1], chest[0], chest[1], tw, C.tunicShade);
-  pb.line(hip[0] + 0.5, hip[1] - 0.2, chest[0] + 0.5, chest[1] - 0.2, tw - 1.2, C.tunic);
-  pb.line(hip[0] + tw * 0.32, hip[1] - 0.5, chest[0] + tw * 0.32, chest[1] - 0.5, 1.2, C.tunicLight);
-  pb.disc(hip[0], hip[1] + 1.2, tw * 0.62, C.tunicShade);
-  pb.disc(hip[0] + 0.4, hip[1] + 0.9, tw * 0.56, C.tunic);
+  const tw = guard ? 8.0 : 6.4;
+  const torso = guard ? C.tunic : C.vest;
+  const torsoShade = guard ? C.tunicShade : C.vestShade;
+  const torsoLight = guard ? C.tunicLight : C.vestLight;
+  const torsoBase = guard ? hip : lerp(hip, chest, 0.2);
+  pb.line(torsoBase[0], torsoBase[1], chest[0], chest[1], tw, torsoShade);
+  pb.line(torsoBase[0] + 0.5, torsoBase[1] - 0.2, chest[0] + 0.5, chest[1] - 0.2, tw - 1.2, torso);
+  pb.line(torsoBase[0] + tw * 0.32, torsoBase[1] - 0.5, chest[0] + tw * 0.32, chest[1] - 0.5, 1.2, torsoLight);
   if (guard) {
-    // Open vest showing a bare chest, with gold trim down the front.
-    pb.disc(chest[0] + 1.3, chest[1] - 2.6, 2.1, C.skinShade);
-    pb.disc(chest[0] + 1.6, chest[1] - 2.9, 1.6, C.skin);
-    pb.line(chest[0] + 0.2, chest[1] - 3.4, hip[0] + 1.6, hip[1] - 1.5, 0.5, C.hilt);
-    // Studs along the trim, a cross strap from the pauldron, and chest shading.
-    for (const t of [0.15, 0.4, 0.65]) {
-      const p = lerp([chest[0] + 0.2, chest[1] - 3.4], [hip[0] + 1.6, hip[1] - 1.5], t);
-      pb.disc(p[0], p[1], 0.4, C.hiltShade);
+    pb.disc(hip[0], hip[1] + 1.2, tw * 0.62, torsoShade);
+    pb.disc(hip[0] + 0.4, hip[1] + 0.9, tw * 0.56, torso);
+  }
+  if (guard) {
+    pb.line(chest[0], chest[1] - 1.1, hip[0], hip[1] - 0.8, 6.3, C.metalShade);
+    pb.line(chest[0] + 0.3, chest[1] - 1.0, hip[0] + 0.3, hip[1] - 0.8, 5.2, C.metal);
+    for (const t of [0.15, 0.32, 0.49, 0.66, 0.83]) {
+      const p = lerp(chest, hip, t);
+      for (const dx of [-1.8, -0.6, 0.6, 1.8]) {
+        pb.line(p[0] + dx - 0.4, p[1], p[0] + dx + 0.3, p[1] + 0.2, 0.3, C.metalShade);
+        pb.set(p[0] + dx, p[1] - 0.25, C.metalLight);
+      }
     }
-    pb.line(shoulder[0] - 0.8, shoulder[1] - 1.4, hip[0] + 2.6, hip[1] - 0.6, 0.6, C.shoe);
-    pb.line(chest[0] + 0.4, chest[1] - 5.2, chest[0] + 2.6, chest[1] - 5.4, 0.3, C.skinShade);
+    pb.line(chest[0] - 3, chest[1] - 1.8, chest[0] + 3, chest[1] - 1.8, 0.6, C.metalLight);
   } else {
-    // Cloth folds across the chest.
-    pb.line(chest[0] - 1.8, chest[1] - 3.6, chest[0] + 2.2, chest[1] - 4.6, 0.35, C.tunicShade);
-    pb.line(chest[0] - 2.0, chest[1] - 5.6, chest[0] + 1.8, chest[1] - 6.4, 0.35, C.tunicShade);
-    pb.disc(chest[0] + 1.4, chest[1] - 2.5, 1.1, C.skinShade); // collar opening
-    pb.disc(chest[0] + 1.6, chest[1] - 2.7, 0.8, C.skin);
-    // Embroidered front placket with buttons, a gold-edged hem and side vent.
-    const a: V = [chest[0] + 1.6, chest[1] - 3.4];
-    const b: V = [hip[0] + 1.5, hip[1] + 0.8];
-    pb.line(a[0], a[1], b[0], b[1], 0.55, C.hiltShade);
-    pb.line(a[0] + 0.2, a[1] - 0.1, b[0] + 0.2, b[1] - 0.1, 0.3, C.hilt);
-    for (const t of [0.2, 0.45, 0.7]) {
-      const p = lerp(a, b, t);
-      pb.disc(p[0] + 0.4, p[1], 0.38, C.hilt);
+    pb.line(chest[0] - 0.3, chest[1] - 2.0, chest[0] + 2.0, chest[1] + 0.6, 1.0, C.wrap);
+    pb.line(chest[0] + 2.0, chest[1] + 0.6, hip[0] + 2.2, hip[1] - 1.2, 0.65, C.wrap);
+    pb.line(chest[0] + 1.6, chest[1] + 0.4, hip[0] + 1.8, hip[1] - 1.2, 0.3, C.hilt);
+    for (const t of [0.2, 0.4, 0.6, 0.8]) {
+      const p = lerp(chest, torsoBase, t);
+      for (const dx of [-1.8, -0.8, 0.2, 1.2]) pb.disc(p[0] + dx, p[1], 0.14, C.vestShade);
     }
-    pb.line(hip[0] - 3.0, hip[1] - 1.0, hip[0] + 3.4, hip[1] - 1.5, 0.9, C.tunicShade);
-    pb.line(hip[0] - 3.0, hip[1] - 1.5, hip[0] + 3.4, hip[1] - 2.0, 0.35, C.hilt);
-    pb.line(hip[0] - 0.4, hip[1] - 0.8, hip[0] - 0.4, hip[1] + 1.4, 0.3, C.tunicShade);
   }
 
-  // Sash (prince: knotted with tails) or a wide belt with a buckle (guard).
+  // Sash or a wide belt with a buckle (guard).
   const waist: V = lerp(hip, chest, 0.2);
   if (guard) {
     pb.line(waist[0] - 4.2, waist[1] + 0.2, waist[0] + 4.2, waist[1] - 0.2, 3.2, C.sashShade);
@@ -271,18 +287,36 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
     pb.disc(waist[0] + 1.8, waist[1] - 0.5, 0.5, C.tunicLight);
     for (const dx of [-3.2, -1.8, 3.2]) pb.disc(waist[0] + dx, waist[1] - 0.2, 0.35, C.hiltShade);
   } else {
-    pb.line(waist[0] - 3.6, waist[1] + 0.2, waist[0] + 3.6, waist[1] - 0.2, 2.6, C.sashShade);
-    pb.line(waist[0] - 3.5, waist[1], waist[0] + 3.5, waist[1] - 0.4, 1.8, C.sash);
-    pb.line(waist[0] - 3.2, waist[1] - 0.5, waist[0] + 3.0, waist[1] - 0.9, 0.35, C.sashShade);
-    // Woven stripes across the sash.
-    for (const dx of [-1.8, -0.2, 1.4, 2.8]) pb.line(waist[0] + dx, waist[1] - 0.9, waist[0] + dx + 0.1, waist[1] + 0.6, 0.3, C.sashShade);
-    pb.line(waist[0] - 3.4, waist[1] - 0.2, waist[0] - 3.0, waist[1] + 1.0, 0.3, C.hilt);
-    pb.disc(waist[0] - 3.2, waist[1] + 0.4, 1.3, C.sash);
-    pb.line(waist[0] - 3.2, waist[1] + 0.8, waist[0] - 4.8, waist[1] + 4.4, 1.0, C.sash);
-    pb.line(waist[0] - 3.0, waist[1] + 0.8, waist[0] - 2.4, waist[1] + 4.8, 1.0, C.sashShade);
+    pb.line(waist[0] - 3.2, waist[1], waist[0] + 3.2, waist[1] - 0.3, 1.3, C.wrapShade);
+    pb.line(waist[0] - 3.0, waist[1] - 0.3, waist[0] + 3.0, waist[1] - 0.6, 0.55, C.hilt);
   }
 
-  leg(pose.footF, C.pants, C.pantsShade, C.pantsLight, true);
+  leg(pose.footF, guard ? C.pants : C.vest, guard ? C.pantsShade : C.vestShade, guard ? C.pantsLight : C.vestLight, true);
+
+  if (!guard) {
+    const feet = lerp(toPx(pose.footF), toPx(pose.footB), 0.5);
+    const hem = lerp(hip, feet, 0.78);
+    const dx = hem[0] - hip[0];
+    const dy = hem[1] - hip[1];
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = dy / length;
+    const ny = -dx / length;
+    pb.polygon([
+      [hip[0] - nx * 3.1, hip[1] - ny * 3.1],
+      [hip[0] + nx * 3.1, hip[1] + ny * 3.1],
+      [hem[0] + nx * 3.5, hem[1] + ny * 3.5],
+      [hem[0] - nx * 3.5, hem[1] - ny * 3.5],
+    ], C.vest);
+    pb.line(hem[0] - nx * 3.4, hem[1] - ny * 3.4, hem[0] + nx * 3.4, hem[1] + ny * 3.4, 1.1, C.wrapShade);
+    pb.line(hem[0] - nx * 3.2, hem[1] - ny * 3.2 - 0.3, hem[0] + nx * 3.2, hem[1] + ny * 3.2 - 0.3, 0.45, C.hilt);
+    pb.line(hip[0] + nx * 0.7, hip[1] + ny * 0.7, hem[0] + nx * 0.9, hem[1] + ny * 0.9, 0.3, C.vestShade);
+    for (const t of [0.2, 0.4, 0.6, 0.8]) {
+      const p = lerp(hip, hem, t);
+      for (const offset of [-2, -1, 0, 1, 2]) {
+        pb.disc(p[0] + nx * offset, p[1] + ny * offset, 0.14, C.vestShade);
+      }
+    }
+  }
 
   // Neck and hair.
   pb.line(chest[0], chest[1], head[0], head[1] + 1, 2.7 * bulk, C.skinShade);
@@ -292,59 +326,71 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
     pb.disc(head[0] - 3.0, head[1] + 3.6, 0.9, C.hair);
   }
 
-  // Face: shaded jaw under a lit cheek, ear, nose, brow, eye.
-  const hr = guard ? 3.7 : 3.4;
-  pb.disc(head[0], head[1], hr, C.skinShade);
-  pb.disc(head[0] + 0.35, head[1] - 0.3, hr - 0.4, C.skin);
-  pb.disc(head[0] + 1.2, head[1] - 0.9, 1.3, C.skinLight);
-  pb.disc(head[0] - 1.1, head[1] + 0.3, 0.8, C.skinShade); // ear
-  pb.disc(head[0] + hr + 0.1, head[1] + 0.5, 0.95, C.skin); // nose
-  pb.set(head[0] + hr + 0.6, head[1] + 0.8, C.skinShade);
+  const hx = head[0];
+  const hy = head[1];
   if (guard) {
-    pb.line(head[0] + 1.2, head[1] - 1.1, head[0] + 3.4, head[1] - 0.1, 0.7, C.hair); // scowling brow
-    pb.set(head[0] + 2.1, head[1] + 0.35, C.eyeWhite);
-    pb.set(head[0] + 2.45, head[1] + 0.45, C.outline);
-    // Full black beard and a heavy moustache.
-    pb.disc(head[0] + 1.4, head[1] + 2.6, 2.3, C.hair);
-    pb.disc(head[0] - 0.3, head[1] + 2.0, 2.0, C.hair);
-    pb.line(head[0] + 1.4, head[1] + 1.5, head[0] + hr + 0.4, head[1] + 1.3, 0.9, C.hair);
-    pb.set(head[0] + 3.0, head[1] + 2.5, C.skinShade);
+    pb.ellipse(hx - 0.3, hy - 0.2, 2.55, 3.35, C.skinShade);
+    pb.ellipse(hx + 0.1, hy - 0.5, 1.95, 2.7, C.skin);
+    pb.line(hx - 1.05, hy + 1.05, hx + 1.4, hy + 3.2, 2.35, C.skinShade);
+    pb.line(hx - 0.25, hy + 0.75, hx + 1.65, hy + 2.75, 1.55, C.skin);
+    pb.line(hx + 1.4, hy + 3.2, hx + 2.35, hy + 0.95, 1.35, C.skin);
+    pb.line(hx + 0.25, hy - 2.65, hx + 1.7, hy - 1.9, 0.5, C.skinLight);
+    pb.disc(hx + 0.7, hy - 0.45, 0.35, C.skinLight);
+    pb.disc(hx - 2.05, hy + 0.2, 0.55, C.skinShade);
+    pb.line(hx + 1.2, hy - 0.45, hx + 3.05, hy + 0.7, 0.55, C.skin);
+    pb.line(hx + 2.05, hy + 0.1, hx + 3.2, hy + 0.82, 0.38, C.skinShade);
+    pb.set(hx + 3.25, hy + 0.95, C.skinShade);
+    pb.line(hx + 0.55, hy - 1.2, hx + 2.55, hy - 0.15, 0.72, C.hair);
+    pb.set(hx + 1.7, hy + 0.15, C.eyeWhite);
+    pb.set(hx + 2.0, hy + 0.28, C.outline);
+    // Beard tapers to the chin instead of padding the face back into a circle.
+    pb.line(hx - 0.15, hy + 1.55, hx + 1.45, hy + 3.65, 2.05, C.hair);
+    pb.line(hx + 0.95, hy + 1.1, hx + 1.6, hy + 3.7, 1.45, C.hair);
+    pb.line(hx + 2.1, hy + 1.15, hx + 1.5, hy + 3.4, 1.0, C.hair);
+    pb.line(hx + 1.15, hy + 1.3, hx + 2.95, hy + 1.12, 0.7, C.hair);
   } else {
-    pb.line(head[0] + 1.3, head[1] - 0.9, head[0] + 3.2, head[1] - 0.6, 0.45, C.hair); // brow
-    pb.set(head[0] + 2.0, head[1] + 0.1, C.eyeWhite);
-    pb.set(head[0] + 2.35, head[1] + 0.1, C.outline); // pupil
-    pb.line(head[0] + 1.6, head[1] + 1.8, head[0] + 3.5, head[1] + 1.5, 0.5, C.hair); // moustache
-    pb.set(head[0] + 2.6, head[1] + 2.5, C.skinShade); // mouth
+    pb.ellipse(hx - 0.2, hy, 2.45, 3.0, C.skinShade);
+    pb.ellipse(hx + 0.1, hy - 0.25, 2.05, 2.6, C.skin);
+    pb.line(hx - 0.4, hy + 1.5, hx + 1.2, hy + 2.35, 1.2, C.skin);
+    pb.line(hx + 1.6, hy, hx + 2.6, hy + 0.45, 0.75, C.skin);
+    pb.disc(hx - 1.8, hy + 0.25, 0.55, C.skinShade);
+    pb.set(hx + 1.3, hy - 0.55, C.hair);
+    pb.line(hx + 0.3, hy + 1.4, hx + 1.1, hy + 4.5, 1.8, C.hair);
+    pb.line(hx + 1.4, hy + 1.1, hx + 2.1, hy + 1.2, 0.5, C.hair);
   }
 
   if (guard) {
-    // Steel cap with a wrapped band, a spike, a nose guard and a neck flap.
-    pb.disc(head[0] - 2.6, head[1] + 1.4, 1.8, C.metalShade);
-    pb.disc(head[0] - 0.2, head[1] - 3.3, 4.3, C.metalShade);
-    pb.disc(head[0] + 0.1, head[1] - 3.6, 3.8, C.metal);
-    pb.disc(head[0] + 0.9, head[1] - 4.6, 1.5, C.metalLight);
-    pb.line(head[0] - 0.2, head[1] - 7.2, head[0] - 0.1, head[1] - 9.4, 1.0, C.metal);
-    pb.set(head[0] - 0.1, head[1] - 9.7, C.metalLight);
-    pb.line(head[0] - 4.0, head[1] - 1.9, head[0] + 4.0, head[1] - 2.0, 1.6, C.sashShade);
-    pb.line(head[0] - 4.0, head[1] - 2.2, head[0] + 4.0, head[1] - 2.3, 1.1, C.sash);
-    pb.line(head[0] + 3.2, head[1] - 1.8, head[0] + 3.4, head[1] + 0.6, 0.7, C.metalShade);
+    pb.disc(hx - 2.3, hy + 1.6, 1.7, C.hair);
+    pb.ellipse(hx - 0.2, hy - 4.0, 3.4, 3.8, C.sashShade);
+    pb.ellipse(hx + 0.1, hy - 4.1, 2.9, 3.4, C.sash);
+    pb.line(hx - 0.2, hy - 7.5, hx - 0.2, hy - 8.5, 0.7, C.metal);
+    pb.disc(hx - 0.2, hy - 8.7, 0.45, C.metalLight);
+    pb.line(hx - 3.2, hy - 2.1, hx + 3.2, hy - 2.1, 0.8, C.metalShade);
+    pb.line(hx - 2.8, hy - 2.3, hx + 2.8, hy - 2.3, 0.35, C.metalLight);
   } else {
-    // Turban: layered wraps, a red band, a jewel, and a cloth tail down the back.
-    pb.line(head[0] - 3.6, head[1] - 3.6, head[0] - 5.8, head[1] - 0.2, 1.7, C.tunicShade);
-    pb.disc(head[0] - 0.4, head[1] - 4.3, 4.3, C.tunicShade);
-    pb.disc(head[0] - 0.1, head[1] - 4.6, 3.9, C.tunic);
-    pb.line(head[0] - 3.3, head[1] - 5.2, head[0] + 2.4, head[1] - 7.0, 0.45, C.tunicShade);
-    pb.line(head[0] - 3.7, head[1] - 3.9, head[0] + 3.2, head[1] - 5.6, 0.45, C.tunicShade);
-    pb.line(head[0] - 3.8, head[1] - 2.9, head[0] + 3.4, head[1] - 4.2, 0.35, C.tunicShade);
-    pb.line(head[0] - 1.6, head[1] - 7.3, head[0] + 1.8, head[1] - 7.5, 0.6, C.tunicLight);
-    pb.line(head[0] - 3.6, head[1] - 1.9, head[0] + 3.6, head[1] - 2.0, 1.5, C.sashShade);
-    pb.line(head[0] - 3.6, head[1] - 2.2, head[0] + 3.6, head[1] - 2.3, 1.1, C.sash);
-    pb.disc(head[0] + 2.0, head[1] - 2.3, 0.9, C.hilt);
-    pb.disc(head[0] + 2.0, head[1] - 2.3, 0.6, C.gem);
-    pb.set(head[0] + 1.8, head[1] - 2.6, C.gemLight);
+    pb.polygon([[hx - 2.6, hy - 2.4], [hx + 2.6, hy - 2.4], [hx + 3.5, hy - 7.5], [hx - 3.5, hy - 7.5]], C.hiltShade);
+    pb.polygon([[hx - 2.1, hy - 2.8], [hx + 2.2, hy - 2.8], [hx + 3.0, hy - 7.1], [hx - 2.8, hy - 7.1]], C.hilt);
+    pb.line(hx - 2.7, hy - 2.5, hx + 2.7, hy - 2.5, 0.8, C.wrapShade);
+    pb.line(hx - 3.5, hy - 7.5, hx + 3.5, hy - 7.5, 0.7, C.hiltShade);
+    for (const dx of [-2, -1, 0, 1, 2]) {
+      pb.disc(hx + dx, hy - 4.3, 0.3, C.wrap);
+      pb.disc(hx + dx, hy - 6.0, 0.25, C.gem);
+    }
   }
 
   arm(pose.handF, true);
+
+  if (guard) {
+    const sx = chest[0] - 4.7;
+    const sy = Math.min(chest[1] + 2.0, SPRITE_H - 7.5);
+    pb.ellipse(sx, sy, 3.6, 6.4, C.sashShade);
+    pb.ellipse(sx, sy, 3.2, 6.0, C.metal);
+    pb.ellipse(sx, sy, 2.8, 5.5, C.tunicShade);
+    pb.ellipse(sx - 0.2, sy - 0.1, 2.3, 5.0, C.tunic);
+    pb.line(sx, sy - 4.8, sx, sy + 4.8, 0.3, C.metalLight);
+    pb.ellipse(sx, sy, 1.1, 1.6, C.metalShade);
+    pb.ellipse(sx + 0.1, sy - 0.2, 0.75, 1.1, C.metalLight);
+  }
 
   if (pose.sword) {
     const h = toPx(pose.handF);
@@ -392,10 +438,13 @@ export interface PrinceFrame {
 const cache = new Map<string, Raster>();
 
 /** Rasterized sprite for a fighter's current animation frame; cached per distinct look and pose. */
-export function princeFrame(state: PlayerState, frame: number, landTicks: number, fallPhase = 0, look: Look = 'prince'): PrinceFrame {
-  const s = spriteFor(state, frame, landTicks, fallPhase);
+export function princeFrame(state: PlayerState, frame: number, landTicks: number, fallPhase = 0, look: Look = 'prince', phase = 0): PrinceFrame {
+  const subframe = Math.floor(Math.max(0, Math.min(phase, 0.999)) * 4) / 4;
+  const sample = state === 'fall' ? frame : state === 'land' ? Math.min(frame + subframe, landTicks) : frame + subframe;
+  const drop = state === 'fall' ? Math.min(1, fallPhase + subframe / FALL_TICKS_PER_ROW) : fallPhase;
+  const s = spriteFor(state, sample, landTicks, drop);
   // Land depends on the raw frame, so it must be keyed raw; every other state is already folded.
-  const key = `${look}:${state}:${state === 'land' ? `${frame}/${landTicks}` : normalizeFrame(state, frame)}`;
+  const key = `${look}:${state}:${state === 'land' ? `${sample}/${landTicks}` : normalizeFrame(state, sample)}`;
   let r = cache.get(key);
   if (!r) {
     r = rasterize(s.pose, look);

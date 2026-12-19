@@ -1,8 +1,9 @@
-import { midiRatio, SONGS, songSteps, stepSeconds, type SongKey, type Wave } from './songs';
+import { midiRatio, SONGS, songSteps, stepSeconds, type SongKey, type Timbre, type Wave } from './songs';
 
 const VOLUME_KEY = 'pp.audio.v1';
 const LOOKAHEAD_S = 0.25;
 const TICK_MS = 60;
+const MUSIC_FADE_S = 0.15;
 
 export interface Volumes {
   master: number;
@@ -17,6 +18,12 @@ interface Tone {
   dur: number;
   gain: number;
   delay?: number;
+}
+
+interface MusicTrack {
+  gain: GainNode;
+  voices: Set<OscillatorNode>;
+  scheduling: boolean;
 }
 
 /** Sound effects are short synthesised blips, so no audio files are shipped. */
@@ -54,12 +61,14 @@ export class AudioManager {
   private ctx?: AudioContext;
   private master?: GainNode;
   private musicBus?: GainNode;
+  private musicTrack?: MusicTrack;
   private sfxBus?: GainNode;
   private timer?: number;
   private song?: SongKey;
   private nextStep = 0;
   private nextTime = 0;
   private pending?: SongKey;
+  private readonly timbres = new Map<Timbre, PeriodicWave>();
   private readonly storage?: Storage;
 
   constructor(storage?: Storage) {
@@ -67,9 +76,15 @@ export class AudioManager {
     this.volumes = loadVolumes(storage);
     // Browsers keep audio locked until the first gesture.
     const unlock = (): void => {
-      this.ensure();
-      void this.ctx?.resume();
-      if (this.pending) this.playMusic(this.pending);
+      const ctx = this.ensure();
+      if (!ctx) return;
+      if (ctx.state === 'running') {
+        if (this.pending) this.playMusic(this.pending);
+        return;
+      }
+      void ctx.resume().then(() => {
+        if (this.pending) this.playMusic(this.pending);
+      }).catch((error: unknown) => console.error('Unable to resume audio:', error));
     };
     window.addEventListener('keydown', unlock);
     window.addEventListener('pointerdown', unlock);
@@ -133,6 +148,12 @@ export class AudioManager {
     }
     this.pending = undefined;
     this.stopMusic();
+    if (!this.musicBus) throw new Error('Music bus was not initialized');
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(1, ctx.currentTime + MUSIC_FADE_S);
+    gain.connect(this.musicBus);
+    this.musicTrack = { gain, voices: new Set(), scheduling: true };
     this.song = key;
     this.nextStep = 0;
     this.nextTime = ctx.currentTime + 0.05;
@@ -141,23 +162,46 @@ export class AudioManager {
   }
 
   stopMusic(): void {
+    this.pending = undefined;
     if (this.timer !== undefined) window.clearInterval(this.timer);
     this.timer = undefined;
     this.song = undefined;
+    const track = this.musicTrack;
+    this.musicTrack = undefined;
+    if (!track || !this.ctx) return;
+    track.scheduling = false;
+    const now = this.ctx.currentTime;
+    track.gain.gain.cancelScheduledValues(now);
+    track.gain.gain.setValueAtTime(track.gain.gain.value, now);
+    track.gain.gain.linearRampToValueAtTime(0, now + MUSIC_FADE_S);
+    for (const voice of track.voices) voice.stop(now + MUSIC_FADE_S);
+    if (track.voices.size === 0) track.gain.disconnect();
   }
 
   private pump(): void {
     const ctx = this.ctx;
-    if (!ctx || !this.musicBus || !this.song) return;
+    const track = this.musicTrack;
+    if (!ctx || !track || !this.song) return;
     const song = SONGS[this.song];
     const total = songSteps(song);
     const dt = stepSeconds(song);
+    if (this.nextTime < ctx.currentTime) this.nextTime = ctx.currentTime + 0.01;
     while (this.nextTime < ctx.currentTime + LOOKAHEAD_S) {
       for (const v of song.voices) {
         const n = v.notes[this.nextStep % v.notes.length];
         if (n != null) {
           const f = song.root * midiRatio(n);
-          this.tone(this.musicBus, v.wave, f, undefined, this.nextTime, v.length * dt, v.gain);
+          const voice = this.tone(track.gain, v.wave, f, undefined, this.nextTime, v.length * dt, v.gain, v.timbre);
+          if (voice) {
+            track.voices.add(voice);
+            voice.onended = () => {
+              track.voices.delete(voice);
+              if (!track.scheduling && track.voices.size === 0) {
+                track.gain.disconnect();
+                if (this.musicTrack === track) this.musicTrack = undefined;
+              }
+            };
+          }
         }
       }
       this.nextStep++;
@@ -165,27 +209,53 @@ export class AudioManager {
       if (this.nextStep >= total) {
         if (song.loop) this.nextStep = 0;
         else {
-          this.stopMusic();
+          if (this.timer !== undefined) window.clearInterval(this.timer);
+          this.timer = undefined;
+          this.song = undefined;
+          track.scheduling = false;
+          if (track.voices.size === 0) {
+            track.gain.disconnect();
+            if (this.musicTrack === track) this.musicTrack = undefined;
+          }
           return;
         }
       }
     }
   }
 
-  private tone(bus: GainNode, wave: Wave, from: number, to: number | undefined, at: number, dur: number, gain: number): void {
+  private tone(bus: GainNode, wave: Wave, from: number, to: number | undefined, at: number, dur: number, gain: number, timbre?: Timbre): OscillatorNode | undefined {
     const ctx = this.ctx;
     if (!ctx) return;
     const osc = ctx.createOscillator();
     const env = ctx.createGain();
-    osc.type = wave;
+    if (timbre) {
+      let periodic = this.timbres.get(timbre);
+      if (!periodic) {
+        const harmonics = timbre === 'brass'
+          ? [0, 1, 0.72, 0.5, 0.32, 0.18, 0.1]
+          : [0, 1, 0.28, 0.48, 0.16, 0.08, 0.03];
+        periodic = ctx.createPeriodicWave(new Float32Array(harmonics.length), new Float32Array(harmonics));
+        this.timbres.set(timbre, periodic);
+      }
+      osc.setPeriodicWave(periodic);
+    } else {
+      osc.type = wave;
+    }
     osc.frequency.setValueAtTime(from, at);
     if (to) osc.frequency.exponentialRampToValueAtTime(to, at + dur);
     env.gain.setValueAtTime(0.0001, at);
-    env.gain.exponentialRampToValueAtTime(gain, at + 0.01);
+    const attack = timbre === 'choir' ? Math.min(0.12, dur * 0.25) : Math.min(0.01, dur * 0.25);
+    env.gain.exponentialRampToValueAtTime(gain, at + attack);
+    if (timbre) {
+      const sustain = gain * (timbre === 'choir' ? 0.7 : 0.55);
+      env.gain.exponentialRampToValueAtTime(sustain, at + Math.min(dur * 0.5, attack + 0.08));
+      env.gain.setValueAtTime(sustain, at + dur * 0.8);
+    }
     env.gain.exponentialRampToValueAtTime(0.0001, at + dur);
     osc.connect(env).connect(bus);
     osc.start(at);
     osc.stop(at + dur + 0.02);
+    return osc;
   }
 }
 

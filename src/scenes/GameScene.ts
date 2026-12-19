@@ -1,34 +1,41 @@
 import Phaser from 'phaser';
-import { GUARD_PALETTE, ORIGIN_X, ORIGIN_Y, PALETTE, SCALE, SPRITE_W, buildEnvironment, hasTorch, princeFrame, variantAt } from '../art';
+import palaceBackdrop from './generated-image-8b298579d059.png';
+import { FLOOR_H, GUARD_PALETTE, ORIGIN_X, ORIGIN_Y, PALETTE, SCALE, SPRITE_SCALE, SPRITE_W, buildEnvironment, princeFrame, variantAt } from '../art';
 import type { Img, PrinceFrame } from '../art';
-import type { Guard } from '../combat';
+import { guardAnimation } from '../art/princePose';
 import type { Tile } from '../contracts';
 import { KeyboardInput, PadEdges } from '../input';
-import { RENDER_SCALE } from '../config';
+import { RENDER_SCALE, WORLD_W } from '../config';
 import { Potion, SpikePhase } from '../objects';
 import { TICK_RATE } from '../player';
-import type { PlayerState } from '../player';
 import { clearSave, writeSave } from '../save';
 import type { KeyValueStore, SaveData } from '../save';
 import type { Simulation } from '../sim';
 import { SCREEN_TILES_H, SCREEN_TILES_W, TILE_SIZE } from '../world';
 import { buildSim, isLevelId } from './levels';
 import type { LevelId } from './levels';
+import { interpolatePlayerX } from './movementInterpolation';
+import { TORCH_X, lightingFromUrl, shadowOffset, silhouetteRuns, torchFlicker, torchLightHeight } from './torchLighting';
 
 const TICK_MS = 1000 / TICK_RATE;
-const VIEW_Y = 20; // room above the 3-row screen for the message strip
+const DECORATIVE_ROWS = 3;
+const VIEW_Y = 20 + DECORATIVE_ROWS * TILE_SIZE;
 const SLAB_Y = 24; // floor slab offset inside a tile; characters stand on top of it
+const ROOM_WIDTH = SCREEN_TILES_W * TILE_SIZE;
+const ROOM_TOP = 20;
+const ROOM_HEIGHT = VIEW_Y + (SCREEN_TILES_H - 1) * TILE_SIZE + SLAB_Y - ROOM_TOP;
+const LIGHTING_HEIGHT = ROOM_HEIGHT + FLOOR_H / SCALE;
+const TORCH_Y = ROOM_TOP + 72;
+const LIGHT_RADIUS = 110;
+const LIGHT_INTENSITY = 0.9;
+const LIGHT_COLOR = 0xffffff;
+const FLICKER_STRENGTH = 0.6;
+const DEFAULT_LIGHTING = { radius: LIGHT_RADIUS, intensity: LIGHT_INTENSITY, color: LIGHT_COLOR, flicker: FLICKER_STRENGTH };
+const GAMEPLAY_ZOOM = RENDER_SCALE * 0.9 * WORLD_W / ROOM_WIDTH;
+const MIRROR_SCALE = 2.5;
 const COLORS = {
   potion: { small: 0xd04050, large: 0xe05080, poison: 0x50c050 },
 };
-
-/** Picks which of the shared sprite poses a guard should wear. */
-function guardSprite(g: Guard): { state: PlayerState; dx: number } {
-  if (g.state === 'dead') return { state: 'dead', dx: 0 };
-  if (g.state === 'fall') return { state: 'fall', dx: 0 };
-  if (g.fightAction !== 'none' && g.fightAction !== 'ready') return { state: g.fightAction, dx: 0 };
-  return { state: g.state === 'idle' ? 'idle' : 'ready', dx: 0 };
-}
 
 /** The reflection is drawn as a dark, cold silhouette of the prince's own palette. */
 const SHADOW_PALETTE: Record<number, number> = Object.fromEntries(
@@ -65,8 +72,17 @@ export class GameScene extends Phaser.Scene {
   private keys!: KeyboardInput;
   private readonly padEdges = new PadEdges();
   private gfx!: Phaser.GameObjects.Graphics;
+  private shadows!: Phaser.GameObjects.Graphics;
+  private torchLights: Phaser.GameObjects.Light[] = [];
+  private lighting = DEFAULT_LIGHTING;
+  private canvasLighting?: Phaser.Textures.CanvasTexture;
+  private nextCanvasLighting = 0;
+  private webglLighting = false;
   private debug?: Phaser.GameObjects.Text;
   private acc = 0;
+  private animationPhase = 0;
+  private previousPlayerX = 0;
+  private previousPlayerRow = 0;
   private pool: Phaser.GameObjects.Image[] = [];
   private poolUsed = 0;
 
@@ -76,6 +92,10 @@ export class GameScene extends Phaser.Scene {
 
   init(data: GameSceneData): void {
     this.initData = data ?? {};
+  }
+
+  preload(): void {
+    if (!this.textures.exists('palace:backdrop')) this.load.image('palace:backdrop', palaceBackdrop);
   }
 
   /** Uploads the procedural environment art once as nearest-filtered textures. */
@@ -104,18 +124,22 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** Places a pooled image; depth orders layers (back wall < tiles < props < the graphics layer). */
-  private put(key: string, x: number, y: number, depth: number): void {
+  private put(key: string, x: number, y: number, depth: number, scale = 1): void {
     let img = this.pool[this.poolUsed];
     if (!img) {
       img = this.add.image(0, 0, `env:${key}`).setOrigin(0, 0).setScale(1 / SCALE);
+      if (this.webglLighting) img.setLighting(true);
       this.pool.push(img);
     }
     this.poolUsed++;
-    img.setTexture(`env:${key}`).setPosition(x, y).setDepth(depth).setVisible(true);
+    img.setTexture(`env:${key}`).setPosition(x, y).setScale(scale / SCALE).setDepth(depth).setVisible(true);
   }
 
   create(): void {
     const q = new URLSearchParams(window.location.search);
+    const lighting = lightingFromUrl(q, DEFAULT_LIGHTING);
+    this.lighting = lighting.settings;
+    for (const warning of lighting.warnings) console.warn(warning);
     const queryLevel = q.get('level');
     this.levelId = this.initData.levelId ?? (isLevelId(queryLevel) ? queryLevel : 'prototype');
     this.sim = buildSim(this.levelId, q);
@@ -124,8 +148,32 @@ export class GameScene extends Phaser.Scene {
     if (this.initData.keepTime !== undefined) this.sim.timer.set(this.initData.keepTime);
     this.phase = 'playing';
     this.acc = 0;
+    this.animationPhase = 0;
+    this.previousPlayerX = this.sim.player.x;
+    this.previousPlayerRow = this.sim.player.ty;
     this.pool = [];
+    this.torchLights = [];
+    this.canvasLighting = undefined;
+    this.nextCanvasLighting = 0;
+    this.webglLighting = this.renderer.type === Phaser.WEBGL;
     this.buildTextures();
+    this.textures.get('palace:backdrop').setFilter(Phaser.Textures.FilterMode.LINEAR);
+    const backdrop = this.add.image(ROOM_WIDTH / 2, ROOM_TOP + ROOM_HEIGHT / 2, 'palace:backdrop').setDepth(-4);
+    const backdropScale = Math.max(ROOM_WIDTH / backdrop.width, ROOM_HEIGHT / backdrop.height);
+    const cropHeight = ROOM_HEIGHT / backdropScale;
+    const cropWidth = ROOM_WIDTH / backdropScale;
+    backdrop.setScale(backdropScale).setCrop((backdrop.width - cropWidth) / 2, (backdrop.height - cropHeight) / 2, cropWidth, cropHeight);
+    if (this.webglLighting) {
+      this.lights.enable().setAmbientColor(0x85838b);
+      backdrop.setLighting(true);
+      this.torchLights = TORCH_X.map((x) => this.lights.addLight(x, TORCH_Y, this.lighting.radius, this.lighting.color, this.lighting.intensity, torchLightHeight(this.lighting.radius)));
+    } else {
+      const key = 'env:canvas-lighting';
+      const texture = this.textures.exists(key) ? this.textures.get(key) : this.textures.createCanvas(key, ROOM_WIDTH, LIGHTING_HEIGHT);
+      if (!(texture instanceof Phaser.Textures.CanvasTexture)) throw new Error('Unable to create canvas lighting texture');
+      this.canvasLighting = texture;
+      this.add.image(0, ROOM_TOP, key).setOrigin(0).setDepth(-0.75);
+    }
 
     const bus = this.sim.bus;
     bus.on('level:completed', () => {
@@ -146,9 +194,9 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.keys = new KeyboardInput(this);
+    this.shadows = this.add.graphics().setDepth(-0.5);
     this.gfx = this.add.graphics().setDepth(0);
-    // Zoom around the top-left corner so world coordinates still start at (0,0).
-    this.cameras.main.setZoom(RENDER_SCALE).centerOn(160, 100);
+    this.cameras.main.setZoom(GAMEPLAY_ZOOM).centerOn(ROOM_WIDTH / 2, 130);
     if (q.has('debug')) {
       // Text is rendered at full resolution and scaled back down, otherwise the zoom would blur it.
       this.debug = this.add.text(4, 124, '', { fontSize: `${6 * RENDER_SCALE}px`, color: '#9a9ab0' }).setScale(1 / RENDER_SCALE);
@@ -198,10 +246,11 @@ export class GameScene extends Phaser.Scene {
       this.acc = Math.min(this.acc + delta, TICK_MS * 5);
       while (this.acc >= TICK_MS && this.phase === 'playing') {
         this.acc -= TICK_MS;
+        this.previousPlayerX = this.sim.player.x;
+        this.previousPlayerRow = this.sim.player.ty;
         this.sim.step(this.keys.poll());
       }
-    } else {
-      this.acc = 0;
+      this.animationPhase = this.phase === 'playing' ? this.acc / TICK_MS : 0;
     }
     this.draw();
   }
@@ -213,12 +262,6 @@ export class GameScene extends Phaser.Scene {
 
     if (t.type === 'wall') return this.put(`wall${v}`, x, y, -2);
     if (t.type === 'pillar') return this.put('pillar', x, y, -2);
-    this.put(`back${v}`, x, y, -3);
-    if (t.type === 'empty' && hasTorch(wx, wy)) {
-      this.put('torch', x + 13, y + 4, -1);
-      this.drawFlame(x + 16, y + 6, wx);
-    }
-
     switch (t.type) {
       case 'loose': {
         // Shake sideways by a pixel while crumbling.
@@ -288,42 +331,111 @@ export class GameScene extends Phaser.Scene {
   /** A flickering torch flame with a faint warm glow; purely visual, so it uses the render clock. */
   private drawFlame(x: number, y: number, seed: number): void {
     const g = this.gfx;
-    const f = Math.sin(this.time.now / 90 + seed * 1.7) * 0.5 + Math.sin(this.time.now / 47 + seed) * 0.5;
-    for (let r = 6; r >= 1; r--) g.fillStyle(0xff9a30, 0.022).fillCircle(x, y, 4 + r * 4.2 + f * 0.8);
-    const h = 7 + f * 1.5;
-    g.fillStyle(0xe05a1c).fillTriangle(x - 3, y + 3, x + 3, y + 3, x + f, y - h);
-    g.fillStyle(0xffa83c).fillTriangle(x - 2, y + 3, x + 2, y + 3, x + f * 0.6, y - h * 0.72);
-    g.fillStyle(0xfff2a8).fillTriangle(x - 1, y + 3, x + 1, y + 3, x + f * 0.3, y - h * 0.4);
+    const f = torchFlicker(this.time.now, seed) * this.lighting.flicker;
+    const glowScale = Math.min(1, this.lighting.radius / 30);
+    for (let r = 6; r >= 1; r--) g.fillStyle(this.lighting.color, 0.013).fillCircle(x, y, (4 + r * 4.2 + f * 0.8) * glowScale);
+    const h = 8 + f * 1.5;
+    g.fillStyle(0xb83c17).fillEllipse(x, y, 6.8, 7).fillTriangle(x - 3, y, x + 3, y, x + f * 1.5, y - h);
+    g.fillStyle(0xf07820).fillEllipse(x, y + 0.5, 4.8, 5.5).fillTriangle(x - 2, y, x + 2, y, x + f, y - h * 0.78);
+    g.fillStyle(0xffc65a).fillEllipse(x, y + 1, 3, 4).fillTriangle(x - 1.5, y + 1, x + 1.5, y + 1, x + f * 0.5, y - h * 0.48);
+    g.fillStyle(0xffedb0).fillEllipse(x, y + 1.5, 1.3, 2.5);
+  }
+
+  private updateTorchLighting(): void {
+    const { color, intensity, flicker, radius } = this.lighting;
+    for (let i = 0; i < this.torchLights.length; i++) {
+      this.torchLights[i]!.setIntensity(Math.max(0, intensity * (1 + torchFlicker(this.time.now, TORCH_X[i]!) * flicker * 0.1 / 0.9)));
+    }
+    if (!this.canvasLighting || this.time.now < this.nextCanvasLighting) return;
+    this.nextCanvasLighting = this.time.now + 1000 / 15;
+    const ctx = this.canvasLighting.getContext();
+    ctx.clearRect(0, 0, ROOM_WIDTH, LIGHTING_HEIGHT);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = 'rgba(17, 18, 30, 0.48)';
+    ctx.fillRect(0, 0, ROOM_WIDTH, LIGHTING_HEIGHT);
+    ctx.globalCompositeOperation = 'destination-out';
+    const brightness = intensity / 0.9;
+    for (const x of TORCH_X) {
+      const y = TORCH_Y - ROOM_TOP;
+      const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      const opacity = Math.max(0, Math.min(1, (0.72 + torchFlicker(this.time.now, x) * flicker * 0.1) * brightness));
+      gradient.addColorStop(0, `rgba(0, 0, 0, ${opacity})`);
+      gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    const red = (color >> 16) & 255;
+    const green = (color >> 8) & 255;
+    const blue = color & 255;
+    for (const x of TORCH_X) {
+      const y = TORCH_Y - ROOM_TOP;
+      const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      const opacity = Math.max(0, Math.min(1, (0.06 + torchFlicker(this.time.now, x) * flicker * 0.01) * brightness));
+      gradient.addColorStop(0, `rgba(${red}, ${green}, ${blue}, ${opacity})`);
+      gradient.addColorStop(1, `rgba(${red}, ${green}, ${blue}, 0)`);
+      ctx.fillStyle = gradient;
+      ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    }
+    this.canvasLighting.refresh();
+  }
+
+  private drawFighterShadow(sprite: PrinceFrame, x: number, feet: number, facing: 1 | -1): void {
+    const flip = (facing === -1) !== sprite.mirror;
+    const baseX = x + sprite.dx * facing - ORIGIN_X;
+    const baseY = feet - sprite.dy - ORIGIN_Y;
+    const width = SPRITE_W * SPRITE_SCALE;
+    const offset = shadowOffset(x);
+    this.shadows.fillStyle(0x10121f, 0.32);
+    for (const run of silhouetteRuns(sprite.runs)) {
+      const rx = flip ? width - run.x - run.len : run.x;
+      const y = baseY + run.y / SPRITE_SCALE;
+      const projection = Math.max(0, Math.min(1, (feet - y) / 32));
+      this.shadows.fillRect(baseX + rx / SPRITE_SCALE + offset * projection, y + 2, run.len / SPRITE_SCALE, 1 / SPRITE_SCALE);
+    }
   }
 
   private drawFighter(sprite: PrinceFrame, x: number, feet: number, facing: 1 | -1, palette: Record<number, number>, extraDx = 0): void {
     const flip = (facing === -1) !== sprite.mirror;
-    // Runs are in device pixels (1/SCALE of a world px); positions snap to that grid so edges stay crisp.
-    const snap = (v: number): number => Math.round(v * SCALE) / SCALE;
+    // Runs are in sprite pixels; positions snap to the same grid.
+    const snap = (v: number): number => Math.round(v * SPRITE_SCALE) / SPRITE_SCALE;
     const baseX = x + (sprite.dx + extraDx) * facing - ORIGIN_X;
-    const baseY = feet + sprite.dy - ORIGIN_Y;
-    const width = SPRITE_W * SCALE;
+    const baseY = feet - sprite.dy - ORIGIN_Y;
+    const width = SPRITE_W * SPRITE_SCALE;
     for (const run of sprite.runs) {
       this.gfx.fillStyle(palette[run.c]!);
       const rx = flip ? width - run.x - run.len : run.x;
-      this.gfx.fillRect(snap(baseX) + rx / SCALE, snap(baseY) + run.y / SCALE, run.len / SCALE, 1 / SCALE);
+      this.gfx.fillRect(snap(baseX) + rx / SPRITE_SCALE, snap(baseY) + run.y / SPRITE_SCALE, run.len / SPRITE_SCALE, 1 / SPRITE_SCALE);
     }
   }
 
   private draw(): void {
     const { grid, player } = this.sim;
-    const ox = Math.floor(player.tx / SCREEN_TILES_W) * SCREEN_TILES_W;
+    const renderX = interpolatePlayerX(
+      this.previousPlayerX,
+      this.previousPlayerRow,
+      player.x,
+      player.ty,
+      this.phase === 'playing' || this.phase === 'paused' ? this.animationPhase : 1,
+    );
+    const ox = Math.floor(renderX / (SCREEN_TILES_W * TILE_SIZE)) * SCREEN_TILES_W;
     const oy = Math.floor(player.ty / SCREEN_TILES_H) * SCREEN_TILES_H;
 
     this.gfx.clear();
+    this.shadows.clear();
+    this.updateTorchLighting();
     this.poolUsed = 0;
+    for (const x of TORCH_X) {
+      const y = ROOM_TOP + 70;
+      this.put('torch', x - 3, y, -1);
+      this.drawFlame(x, y + 2, x);
+    }
     for (let ty = 0; ty < SCREEN_TILES_H; ty++) {
       for (let tx = 0; tx < SCREEN_TILES_W; tx++) {
         const t = grid.get(ox + tx, oy + ty);
         this.drawTile(t, tx * TILE_SIZE, VIEW_Y + ty * TILE_SIZE, ox + tx, oy + ty);
       }
     }
-
     for (const o of this.sim.objects) {
       if (!(o instanceof Potion) || o.consumed) continue;
       if (o.tx < ox || o.tx >= ox + SCREEN_TILES_W || o.ty < oy || o.ty >= oy + SCREEN_TILES_H) continue;
@@ -338,29 +450,34 @@ export class GameScene extends Phaser.Scene {
     }
 
     const mir = this.sim.mirror;
-    if (mir && mir.tx >= ox && mir.tx < ox + SCREEN_TILES_W) {
-      const mx = (mir.tx - ox) * TILE_SIZE + 3;
-      const my = VIEW_Y + (mir.ty - oy) * TILE_SIZE + SLAB_Y - 36;
+    if (mir && mir.tx >= ox && mir.tx < ox + SCREEN_TILES_W && mir.ty >= oy && mir.ty < oy + SCREEN_TILES_H) {
+      const mx = (mir.tx - ox) * TILE_SIZE + TILE_SIZE / 2 - 13 * MIRROR_SCALE;
+      const my = VIEW_Y + (mir.ty - oy) * TILE_SIZE + SLAB_Y - 36 * MIRROR_SCALE;
       const lit = this.sim.shadow !== undefined;
-      if (lit) this.gfx.fillStyle(0x70d8ff, 0.1).fillCircle(mx + 13, my + 18, 30).fillStyle(0x70d8ff, 0.1).fillCircle(mx + 13, my + 18, 20);
-      this.put(lit ? 'mirrorActive' : 'mirror', mx, my, -1);
+      if (lit) this.gfx.fillStyle(0x70d8ff, 0.1).fillCircle(mx + 13 * MIRROR_SCALE, my + 18 * MIRROR_SCALE, 40);
+      this.put(lit ? 'mirrorActive' : 'mirror', mx, my, -1, MIRROR_SCALE);
     }
     // Hide pooled images that this frame did not need.
     for (let i = this.poolUsed; i < this.pool.length; i++) this.pool[i]!.setVisible(false);
-    const px = player.x - ox * TILE_SIZE;
+    const px = renderX - ox * TILE_SIZE;
     const feet = VIEW_Y + (player.ty - oy) * TILE_SIZE + SLAB_Y;
     for (const g of this.sim.guards) {
       if (g.tx < ox || g.tx >= ox + SCREEN_TILES_W || g.ty < oy || g.ty >= oy + SCREEN_TILES_H) continue;
-      const gs = guardSprite(g);
-      this.drawFighter(princeFrame(gs.state, g.frame, 4, 0, 'guard'), g.x - ox * TILE_SIZE, VIEW_Y + (g.ty - oy) * TILE_SIZE + SLAB_Y, g.facing, GUARD_PALETTE, gs.dx);
+      const animation = guardAnimation(g);
+      const sprite = princeFrame(animation.state, animation.frame, 4, animation.fallPhase, 'guard');
+      const x = g.x - ox * TILE_SIZE;
+      const guardFeet = VIEW_Y + (g.ty - oy) * TILE_SIZE + SLAB_Y;
+      this.drawFighterShadow(sprite, x, guardFeet, g.facing);
+      this.drawFighter(sprite, x, guardFeet, g.facing, GUARD_PALETTE);
     }
     const sh = this.sim.shadow;
     if (sh && sh.tx >= ox && sh.tx < ox + SCREEN_TILES_W) {
       const ss = princeFrame(sh.state, sh.frame, sh.landDuration, sh.fallPhase);
       this.drawFighter(ss, sh.x - ox * TILE_SIZE, VIEW_Y + (sh.ty - oy) * TILE_SIZE + SLAB_Y, sh.facing, SHADOW_PALETTE);
     }
-    const sprite = princeFrame(player.state, player.frame, player.landDuration, player.fallPhase);
-    this.drawFighter(sprite, px, feet + 0, player.facing, PALETTE);
+    const sprite = princeFrame(player.state, player.frame, player.landDuration, player.fallPhase, 'prince', this.animationPhase);
+    this.drawFighterShadow(sprite, px, feet, player.facing);
+    this.drawFighter(sprite, px, feet, player.facing, PALETTE);
     const g0 = this.sim.guards[0];
     this.debug?.setText(
       `${player.state}  tile ${player.tx},${player.ty}  hp ${player.hp}/${player.maxHp}  tick ${this.sim.tick}  ${this.phase}` +

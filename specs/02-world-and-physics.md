@@ -1,7 +1,7 @@
 # 02 - World and Physics
 
 ## Grid
-- Tile: 32x32 logical px. Screen: 10 columns x 3 rows. Level: up to 24 screens in a 2D map.
+- Tile: 32x32 logical px. Screen: 12 columns x 3 rows. Level: up to 24 screens in a 2D map.
 - Each tile has: `type`, `state` (module-specific), optional `link` (id of target object).
 - Positions use tile coords plus sub-tile pixel offset `px` (0-31) for the player/guards.
 

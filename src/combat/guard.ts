@@ -27,6 +27,8 @@ export class Guard implements Combatant, Body {
   strikeConnected = false;
   /** Ticks spent in the current AI state. */
   frame = 0;
+  /** Whether the last update included a voluntary patrol or approach step. */
+  walking = false;
 
   private readonly skill;
   private readonly patrol;
@@ -63,12 +65,17 @@ export class Guard implements Combatant, Body {
   get crouching(): boolean {
     return false;
   }
+  get fallPhase(): number {
+    return this.fallTick / FALL_TICKS_PER_ROW;
+  }
 
   applyDamage(e: DamageEvent): void {
     if (this.state === 'dead') return;
     this.hp = Math.max(0, this.hp - e.amount);
     if (this.hp > 0) return;
     this.state = 'dead';
+    this.frame = 0;
+    this.walking = false;
     this.fightAction = 'none';
     this.bus?.emit('guard:died', { id: this.id });
   }
@@ -86,8 +93,9 @@ export class Guard implements Combatant, Body {
   }
 
   update(_dtTick: number = 1): void {
-    if (this.state === 'dead') return;
+    this.walking = false;
     this.frame++;
+    if (this.state === 'dead') return;
     if (this.state === 'fall') return this.fall();
     if (!this.world.groundAt(this.tx, this.ty)) return this.startFall();
     if (this.progressAction()) return;
@@ -205,6 +213,7 @@ export class Guard implements Combatant, Body {
       // Never walk through the player.
       if (careful && this.target.ty === this.ty && Math.abs(next - this.target.x) < K.TOO_CLOSE_PX - 4) return;
       this.x = next;
+      if (careful && (this.state === 'idle' || this.state === 'approach')) this.walking = true;
     }
   }
 

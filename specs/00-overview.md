@@ -59,4 +59,4 @@ A browser-based, original tribute to the 1989 side-scrolling cinematic platforme
 ## Glossary
 - **Tile**: one grid cell, 32x32 logical px (render scale x2-3).
 - **Block**: tile type (floor, wall, empty, etc.).
-- **Row/Screen**: a level is a grid of screens, each 10 tiles wide x 3 tiles tall visible.
+- **Row/Screen**: a level is a grid of screens, each 12 tiles wide x 3 tiles tall visible.

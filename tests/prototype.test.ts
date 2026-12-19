@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { EMPTY_INPUT } from '../src/contracts';
 import { PROTOTYPE_GUARDS, PROTOTYPE_LEVEL, PROTOTYPE_MIRROR, PROTOTYPE_OBJECTS, parseAscii } from '../src/level';
 import { Simulation } from '../src/sim';
+import { SCREEN_TILES_W, TILE_SIZE } from '../src/world';
 
 const parsed = () => parseAscii(PROTOTYPE_LEVEL, PROTOTYPE_OBJECTS, { hasSword: true, guards: PROTOTYPE_GUARDS, mirror: PROTOTYPE_MIRROR });
 
@@ -9,8 +10,9 @@ describe('prototype level', () => {
   const lvl = parsed();
   const standable = (tx: number, ty: number): boolean => !['empty', 'wall'].includes(lvl.grid.get(tx, ty).type);
 
-  it('is six screens wide and two tall', () => {
-    expect(lvl.grid.width).toBe(60);
+  it('is eight wider screens across and two tall', () => {
+    expect(SCREEN_TILES_W).toBe(12);
+    expect(lvl.grid.width).toBe(8 * SCREEN_TILES_W);
     expect(lvl.grid.height).toBe(6);
   });
 
@@ -26,7 +28,29 @@ describe('prototype level', () => {
   });
 
   it('keeps the mirror and its reflection on one screen', () => {
-    expect(Math.floor(PROTOTYPE_MIRROR.tx / 10)).toBe(Math.floor(PROTOTYPE_MIRROR.shadowTx / 10));
+    expect(Math.floor(PROTOTYPE_MIRROR.tx / SCREEN_TILES_W)).toBe(Math.floor(PROTOTYPE_MIRROR.shadowTx / SCREEN_TILES_W));
+  });
+
+  it('places the exit and its plate in the extended passage', () => {
+    const plate = lvl.objects.find((o) => o.id === 'plate2');
+    const exit = lvl.objects.find((o) => o.id === 'exit1');
+    expect(plate?.tx).toBeGreaterThan(60);
+    expect(exit?.tx).toBeGreaterThan(plate!.tx);
+    expect(lvl.grid.get(plate!.tx, plate!.ty).type).toBe('plate');
+    expect(lvl.grid.get(exit!.tx, exit!.ty).type).toBe('exit');
+  });
+
+  it('opens the relocated exit when its plate is pressed', () => {
+    const sim = new Simulation(parsed());
+    let completed = false;
+    sim.bus.on('level:completed', () => { completed = true; });
+    const plate = sim.objects.find((o) => o.id === 'plate2')!;
+    const exit = sim.objects.find((o) => o.id === 'exit1')!;
+    sim.player.x = (plate.tx + 0.5) * TILE_SIZE;
+    sim.step(EMPTY_INPUT);
+    sim.player.x = (exit.tx + 0.5) * TILE_SIZE;
+    sim.step(EMPTY_INPUT);
+    expect(completed).toBe(true);
   });
 
   it('links every plate to an existing object and has an exit', () => {

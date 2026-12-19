@@ -1,5 +1,7 @@
 # Build Log: how this game was made, from zero
 
+This is a historical build record; see [Read this first](./00-READ-THIS-FIRST.md) and the [game development guide](./game-development-guide.md) for the current implementation.
+
 A step-by-step record of building **Persian Prince**, an original browser tribute to the 1989 *Prince of Persia*, so you can replicate the process and reuse it for other games.
 
 - **Stack:** TypeScript, Vite, Phaser (4.2 installed), Vitest, Web Audio.

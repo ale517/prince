@@ -1,4 +1,5 @@
 import type { PlayerState } from '../player';
+import type { Guard } from '../combat/guard';
 
 /** Body-space point: x forward, y up, measured in px from the point on the ground below the feet. */
 export type V = readonly [number, number];
@@ -66,33 +67,64 @@ const LYING: Pose = {
   handB: [4, 1],
 };
 
+/**
+ * One foot through a stride. Phase 0 is heel-strike; the first part stays on the ground,
+ * then the knee leads and the foot reaches forward again. Both ends meet, so the loop doesn't pop.
+ */
+function footCycle(phase: number, stride: number, lift: number): V {
+  const p = phase - Math.floor(phase);
+  const stance = 0.42;
+  const pushOff = lift * 0.3;
+  if (p < stance) {
+    const t = p / stance;
+    const push = Math.max(0, (t - 0.72) / 0.28);
+    return [stride * (1 - 2 * t), push * push * pushOff];
+  }
+  const t = (p - stance) / (1 - stance);
+  // Tuck the foot under the rising knee before it shoots forward to the next plant.
+  const tuck = Math.min(1, t / 0.35);
+  const reach = Math.max(0, (t - 0.28) / 0.72);
+  const reachS = reach * reach * (3 - 2 * reach);
+  const x = stride * (-1 * (1 - tuck) + -0.15 * tuck * (1 - reachS) + reachS);
+  const y = t < 0.4
+    ? pushOff + (lift - pushOff) * Math.sin((t / 0.4) * Math.PI * 0.5)
+    : lift * (1 - (t - 0.4) / 0.6) ** 2;
+  return [x, y];
+}
+
 function runPose(p: number, amp: number, lean: number): Pose {
-  const s = Math.sin(p * Math.PI * 2);
-  const c = Math.cos(p * Math.PI * 2);
-  const bob = 0.8 * Math.abs(c);
+  const stride = amp;
+  const lift = Math.max(2.4, amp * 0.72);
+  const footF = footCycle(p, stride, lift);
+  const footB = footCycle(p + 0.5, stride, lift);
+  // Lowest as a foot lands, highest while passing over the stance leg.
+  const bob = Math.abs(Math.sin(p * Math.PI * 2)) * Math.min(1.35, 0.45 + amp * 0.09);
+  const hip: V = [lean * 0.35 + Math.cos(p * Math.PI * 2) * Math.min(1.1, stride * 0.1), 12.15 + bob];
+  const chest = add(hip, lean * 0.55 + 0.4, 8.6);
   return {
-    hip: [lean * 0.4, 13.2 + bob],
-    chest: [lean + 0.5, 22 + bob],
-    head: [lean + 2.5, 27.5 + bob],
-    // The foot lifts while it swings forward and is planted while it sweeps back.
-    footF: [s * amp, Math.max(0, c) * amp * 0.5],
-    footB: [-s * amp, Math.max(0, -c) * amp * 0.5],
-    handF: [-s * amp * 0.75 + lean + 1, 16],
-    handB: [s * amp * 0.75 + lean + 1, 16],
+    hip,
+    chest,
+    // The head rides the bounce less than the chest, the way a neck actually works.
+    head: [chest[0] + 0.8, chest[1] + 5.2 + bob * 0.15],
+    footF,
+    footB,
+    handF: [-footF[0] * 0.62 + lean * 0.35, 14.2 + footF[1] * 0.12],
+    handB: [-footB[0] * 0.62 + lean * 0.35, 14.2 + footB[1] * 0.12],
   };
 }
 
 function airPose(lift: number, running: boolean): Pose {
   const hip: V = [running ? 2 : 0, 14 + lift];
-  const chest = add(hip, running ? 3 : 1, 9);
+  const chest = add(hip, running ? 2.4 : 0.6, 9);
   return {
     hip,
     chest,
-    head: add(chest, 1.5, 5.5),
-    footF: [running ? 10 : 5, lift + (running ? 4 : 3)],
-    footB: [running ? -9 : -3, lift + (running ? 1 : 3)],
-    handF: add(chest, running ? 6 : 5, 5),
-    handB: add(chest, running ? -5 : -3, 4),
+    head: add(chest, 1.2, 5.5),
+    // Knees come up instead of the legs staying in a stiff split.
+    footF: [running ? 4 : 2.5, lift + (running ? 8 : 7)],
+    footB: [running ? -5 : -3, lift + (running ? 5 : 5)],
+    handF: add(chest, running ? 5 : 4, 6),
+    handB: add(chest, running ? -4 : -2, 5),
   };
 }
 
@@ -105,6 +137,18 @@ export interface Sprite {
   mirror: boolean;
 }
 
+/** Use the same movement and combat pose clocks as the prince. */
+export function guardAnimation(g: Pick<Guard, 'state' | 'frame' | 'fightAction' | 'fightFrame' | 'walking' | 'fallPhase'>):
+{ state: PlayerState; frame: number; fallPhase: number } {
+  if (g.state === 'dead') return { state: 'dead', frame: g.frame, fallPhase: 0 };
+  if (g.state === 'fall') return { state: 'fall', frame: g.frame, fallPhase: g.fallPhase };
+  if (g.fightAction !== 'none' && g.fightAction !== 'ready') {
+    return { state: g.fightAction, frame: g.fightFrame, fallPhase: 0 };
+  }
+  if (g.walking) return { state: 'step', frame: g.frame, fallPhase: 0 };
+  return { state: g.state === 'idle' || g.state === 'approach' ? 'idle' : 'ready', frame: g.frame, fallPhase: 0 };
+}
+
 /**
  * Frames within cyclic or static states are folded so the sprite cache stays small.
  * Must match the folding assumed in `spriteFor`.
@@ -112,19 +156,36 @@ export interface Sprite {
 export function normalizeFrame(state: PlayerState, frame: number): number {
   switch (state) {
     case 'idle':
-      return Math.floor(frame / 6) % 2;
+      return frame % 12;
     case 'run':
-      return frame % 4;
+    case 'step':
+      return frame % 8;
     case 'fall':
-      return frame % 2;
-    case 'crouch':
-    case 'hang':
+      return Math.floor(frame) % 2;
     case 'turn':
-      return Math.min(frame, 1);
+      return Math.min(Math.floor(frame), 1);
     case 'dead':
       return Math.min(frame, 3);
-    default:
+    case 'startRun':
+      return Math.min(frame, 2);
+    case 'jumpStanding':
+    case 'climbUp':
+      return Math.min(frame, 11);
+    case 'jumpRunning':
+      return Math.min(frame, 13);
+    case 'jumpUp':
+      return Math.min(frame, 9);
+    case 'drawSword':
+    case 'sheathe':
+      return Math.min(frame, 2);
+    case 'advance':
+    case 'retreat':
+    case 'strike':
+      return Math.min(frame, 3);
+    case 'land':
       return frame;
+    default:
+      return 0;
   }
 }
 
@@ -134,7 +195,7 @@ export function spriteFor(state: PlayerState, rawFrame: number, landTicks: numbe
 
   switch (state) {
     case 'idle': {
-      const b = frame * 0.7; // breathing
+      const b = 0.35 * (1 - Math.cos((frame / 12) * Math.PI * 2));
       return still({ ...STAND, chest: add(STAND.chest, 0, b), head: add(STAND.head, 0, b), handF: add(STAND.handF, 0, b), handB: add(STAND.handB, 0, b) });
     }
     case 'turn':
@@ -142,7 +203,7 @@ export function spriteFor(state: PlayerState, rawFrame: number, landTicks: numbe
     case 'startRun':
       return still(runPose(frame / 4, 3 + Math.min(frame, 3) * 2.5, Math.min(frame, 3)));
     case 'run':
-      return still(runPose(frame / 4, 8, 3));
+      return still(runPose(frame / 8, 8, 3));
     case 'stopRun':
       return still({
         hip: [-0.5, 12.5],

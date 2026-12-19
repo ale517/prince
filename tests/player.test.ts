@@ -3,6 +3,7 @@ import { EMPTY_INPUT } from '../src/contracts';
 import type { InputState } from '../src/contracts';
 import { TEST_LEVEL, parseAscii } from '../src/level';
 import { Simulation } from '../src/sim';
+import { interpolatePlayerX } from '../src/scenes/movementInterpolation';
 
 const inp = (p: Partial<InputState>): InputState => ({ ...EMPTY_INPUT, ...p });
 
@@ -13,6 +14,26 @@ function run(sim: Simulation, input: InputState, ticks: number): void {
 const newSim = (rows: readonly string[] = TEST_LEVEL) => new Simulation(parseAscii(rows));
 
 describe('player movement', () => {
+  it('renders intermediate running positions without changing the simulation', () => {
+    const sim = newSim(['#@=====#', '########']);
+    run(sim, inp({ right: true }), 5);
+    const previousX = sim.player.x;
+    const row = sim.player.ty;
+    sim.step(inp({ right: true }));
+    const currentX = sim.player.x;
+    expect(currentX).toBeGreaterThan(previousX);
+    expect(interpolatePlayerX(previousX, row, currentX, row, 0)).toBe(previousX);
+    expect(interpolatePlayerX(previousX, row, currentX, row, 0.5)).toBe((previousX + currentX) / 2);
+    expect(interpolatePlayerX(currentX, row, previousX, row, 0.5)).toBe((previousX + currentX) / 2);
+    expect(interpolatePlayerX(previousX, row, currentX, row, 1)).toBe(currentX);
+    expect(sim.player.x).toBe(currentX);
+  });
+
+  it('does not interpolate row changes or teleports', () => {
+    expect(interpolatePlayerX(48, 0, 80, 1, 0.5)).toBe(80);
+    expect(interpolatePlayerX(48, 0, 112, 0, 0.5)).toBe(112);
+  });
+
   it('starts idle on the floor', () => {
     const sim = newSim();
     run(sim, EMPTY_INPUT, 3);

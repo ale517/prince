@@ -30,13 +30,21 @@ export class PixelBuffer {
   }
 
   disc(cx: number, cy: number, r: number, c: number): void {
+    this.ellipse(cx, cy, r, r, c);
+  }
+
+  /** Axis-aligned oval. A tall, narrow one reads as a head; a circle does not. */
+  ellipse(cx: number, cy: number, rx: number, ry: number, c: number): void {
     const s = this.scale;
     const dx = cx * s;
     const dy = cy * s;
-    const dr = r * s;
-    for (let y = Math.floor(dy - dr); y <= Math.ceil(dy + dr); y++) {
-      for (let x = Math.floor(dx - dr); x <= Math.ceil(dx + dr); x++) {
-        if ((x + 0.5 - dx) ** 2 + (y + 0.5 - dy) ** 2 <= dr * dr) this.put(x, y, c);
+    const drx = Math.max(0.001, rx * s);
+    const dry = Math.max(0.001, ry * s);
+    for (let y = Math.floor(dy - dry); y <= Math.ceil(dy + dry); y++) {
+      for (let x = Math.floor(dx - drx); x <= Math.ceil(dx + drx); x++) {
+        const nx = (x + 0.5 - dx) / drx;
+        const ny = (y + 0.5 - dy) / dry;
+        if (nx * nx + ny * ny <= 1) this.put(x, y, c);
       }
     }
   }
@@ -47,6 +55,27 @@ export class PixelBuffer {
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       this.disc(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, thickness / 2, c);
+    }
+  }
+
+  polygon(points: readonly (readonly [number, number])[], c: number): void {
+    if (points.length < 3) return;
+    const vertices = points.map(([x, y]) => [x * this.scale, y * this.scale] as const);
+    const minY = Math.floor(Math.min(...vertices.map((p) => p[1])));
+    const maxY = Math.ceil(Math.max(...vertices.map((p) => p[1])));
+    for (let y = minY; y < maxY; y++) {
+      const scanY = y + 0.5;
+      const crossings: number[] = [];
+      for (let i = 0; i < vertices.length; i++) {
+        const a = vertices[i]!;
+        const b = vertices[(i + 1) % vertices.length]!;
+        if ((a[1] > scanY) === (b[1] > scanY)) continue;
+        crossings.push(a[0] + (scanY - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+      }
+      crossings.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < crossings.length; i += 2) {
+        for (let x = Math.ceil(crossings[i]! - 0.5); x < crossings[i + 1]! - 0.5; x++) this.put(x, y, c);
+      }
     }
   }
 
