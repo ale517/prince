@@ -65,8 +65,8 @@ export const PALETTE: Record<number, number> = {
   [C.shoe]: 0x6b4430,
   [C.shoeLight]: 0x94603f,
   [C.hair]: 0x2b1b16,
-  [C.gem]: 0x3aa0e8,
-  [C.gemLight]: 0xc8ecff,
+  [C.gem]: 0x20b5bd,
+  [C.gemLight]: 0xbaf5e5,
   [C.pants]: 0xe9e5d5,
   [C.pantsShade]: 0xa39e91,
   [C.pantsLight]: 0xfffaeb,
@@ -78,12 +78,12 @@ export const PALETTE: Record<number, number> = {
   [C.metal]: 0x9aa3b5,
   [C.metalShade]: 0x5d6578,
   [C.metalLight]: 0xdfe6f2,
-  [C.vest]: 0xc69257,
-  [C.vestShade]: 0x875b3b,
-  [C.vestLight]: 0xe4b879,
-  [C.wrap]: 0x304b75,
-  [C.wrapShade]: 0x1e304d,
-  [C.wrapLight]: 0x8097ad,
+  [C.vest]: 0xd8a54e,
+  [C.vestShade]: 0x94642f,
+  [C.vestLight]: 0xf2d085,
+  [C.wrap]: 0x16568a,
+  [C.wrapShade]: 0x173556,
+  [C.wrapLight]: 0x4c9ba8,
 };
 
 /** The guard uses blue cloth, bronze armor and a red helmet. */
@@ -225,13 +225,17 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
       const wrist = lerp(joint, end, 0.62);
       seg(lerp(joint, end, 0.55), wrist, 3.0, C.sash, C.sashShade, front ? C.metal : undefined);
     } else {
-      seg(shoulder, joint, 4.0, front ? C.vest : C.vestShade, C.vestShade, front ? C.vestLight : undefined);
-      seg(joint, end, 3.4, front ? C.vest : C.vestShade, C.vestShade, front ? C.vestLight : undefined);
+      seg(shoulder, joint, 4.0, front ? C.tunic : C.tunicShade, C.tunicShade, front ? C.tunicLight : undefined);
+      seg(joint, end, 3.4, front ? C.tunic : C.tunicShade, C.tunicShade, front ? C.tunicLight : undefined);
+      const mantle = lerp(shoulder, joint, 0.38);
+      seg(shoulder, mantle, 4.2, C.vest, C.vestShade, front ? C.vestLight : undefined);
+      pb.line(mantle[0] - 1.5, mantle[1], mantle[0] + 1.5, mantle[1] - 0.4, 0.55, C.wrap);
       const cuff = lerp(joint, end, 0.86);
       pb.disc(cuff[0], cuff[1], 1.7, C.wrapShade);
       pb.disc(cuff[0] + 0.2, cuff[1] - 0.2, 1.3, C.wrap);
+      pb.line(cuff[0] - 1.1, cuff[1], cuff[0] + 1.1, cuff[1] - 0.25, 0.35, C.hilt);
       if (front) {
-        pb.line(shoulder[0] - 0.5, shoulder[1] + 0.4, joint[0] - 0.5, joint[1] + 0.4, 0.35, C.vestShade);
+        pb.line(mantle[0] - 0.4, mantle[1] + 0.7, joint[0] - 0.5, joint[1] + 0.4, 0.3, C.tunicShade);
       }
     }
     // Hand: a fist with a thumb ridge.
@@ -269,8 +273,8 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
     }
     pb.line(chest[0] - 3, chest[1] - 1.8, chest[0] + 3, chest[1] - 1.8, 0.6, C.metalLight);
   } else {
-    pb.line(chest[0] - 0.3, chest[1] - 2.0, chest[0] + 2.0, chest[1] + 0.6, 1.0, C.wrap);
-    pb.line(chest[0] + 2.0, chest[1] + 0.6, hip[0] + 2.2, hip[1] - 1.2, 0.65, C.wrap);
+    pb.line(chest[0] - 0.3, chest[1] - 2.0, chest[0] + 2.0, chest[1] + 0.6, 1.5, C.wrapShade);
+    pb.line(chest[0] + 2.0, chest[1] + 0.6, hip[0] + 2.2, hip[1] - 1.2, 1.1, C.wrap);
     pb.line(chest[0] + 1.6, chest[1] + 0.4, hip[0] + 1.8, hip[1] - 1.2, 0.3, C.hilt);
     for (const t of [0.2, 0.4, 0.6, 0.8]) {
       const p = lerp(chest, torsoBase, t);
@@ -287,8 +291,10 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
     pb.disc(waist[0] + 1.8, waist[1] - 0.5, 0.5, C.tunicLight);
     for (const dx of [-3.2, -1.8, 3.2]) pb.disc(waist[0] + dx, waist[1] - 0.2, 0.35, C.hiltShade);
   } else {
-    pb.line(waist[0] - 3.2, waist[1], waist[0] + 3.2, waist[1] - 0.3, 1.3, C.wrapShade);
-    pb.line(waist[0] - 3.0, waist[1] - 0.3, waist[0] + 3.0, waist[1] - 0.6, 0.55, C.hilt);
+    pb.line(waist[0] - 3.2, waist[1], waist[0] + 3.2, waist[1] - 0.3, 1.6, C.wrapShade);
+    pb.line(waist[0] - 3.0, waist[1] - 0.3, waist[0] + 3.0, waist[1] - 0.6, 0.7, C.wrap);
+    pb.disc(waist[0] + 1.8, waist[1] - 0.4, 0.9, C.hilt);
+    pb.disc(waist[0] + 1.8, waist[1] - 0.4, 0.5, C.gem);
   }
 
   leg(pose.footF, guard ? C.pants : C.vest, guard ? C.pantsShade : C.vestShade, guard ? C.pantsLight : C.vestLight, true);
@@ -307,15 +313,22 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
       [hem[0] + nx * 3.5, hem[1] + ny * 3.5],
       [hem[0] - nx * 3.5, hem[1] - ny * 3.5],
     ], C.vest);
-    pb.line(hem[0] - nx * 3.4, hem[1] - ny * 3.4, hem[0] + nx * 3.4, hem[1] + ny * 3.4, 1.1, C.wrapShade);
-    pb.line(hem[0] - nx * 3.2, hem[1] - ny * 3.2 - 0.3, hem[0] + nx * 3.2, hem[1] + ny * 3.2 - 0.3, 0.45, C.hilt);
-    pb.line(hip[0] + nx * 0.7, hip[1] + ny * 0.7, hem[0] + nx * 0.9, hem[1] + ny * 0.9, 0.3, C.vestShade);
+    pb.polygon([
+      [hip[0] + nx * 1.4, hip[1] + ny * 1.4],
+      [hip[0] + nx * 2.8, hip[1] + ny * 2.8],
+      [hem[0] + nx * 3.0, hem[1] + ny * 3.0],
+      [hem[0] + nx * 1.4, hem[1] + ny * 1.4],
+    ], C.tunic);
+    pb.line(hip[0] + nx * 1.2, hip[1] + ny * 1.2, hem[0] + nx * 1.2, hem[1] + ny * 1.2, 1.1, C.wrap);
+    pb.line(hip[0] + nx * 0.8, hip[1] + ny * 0.8, hem[0] + nx * 0.8, hem[1] + ny * 0.8, 0.3, C.hilt);
+    pb.line(hem[0] - nx * 3.4, hem[1] - ny * 3.4, hem[0] + nx * 3.4, hem[1] + ny * 3.4, 1.3, C.wrapShade);
+    pb.line(hem[0] - nx * 3.2, hem[1] - ny * 3.2, hem[0] + nx * 3.2, hem[1] + ny * 3.2, 0.6, C.wrap);
     for (const t of [0.2, 0.4, 0.6, 0.8]) {
       const p = lerp(hip, hem, t);
-      for (const offset of [-2, -1, 0, 1, 2]) {
-        pb.disc(p[0] + nx * offset, p[1] + ny * offset, 0.14, C.vestShade);
-      }
+      for (const offset of [-2.2, -1.2, -0.2]) pb.disc(p[0] + nx * offset, p[1] + ny * offset, 0.14, C.vestLight);
+      pb.disc(p[0] + nx * 1.2, p[1] + ny * 1.2, 0.22, C.hilt);
     }
+    for (const offset of [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5]) pb.disc(hem[0] + nx * offset, hem[1] + ny * offset, 0.2, C.hilt);
   }
 
   // Neck and hair.
@@ -376,6 +389,9 @@ export function rasterize(pose: Pose, look: Look = 'prince'): Raster {
       pb.disc(hx + dx, hy - 4.3, 0.3, C.wrap);
       pb.disc(hx + dx, hy - 6.0, 0.25, C.gem);
     }
+    pb.disc(hx, hy - 5.2, 0.65, C.wrapShade);
+    pb.disc(hx, hy - 5.2, 0.4, C.gem);
+    pb.disc(hx - 0.1, hy - 5.35, 0.14, C.gemLight);
   }
 
   arm(pose.handF, true);

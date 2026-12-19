@@ -53,6 +53,12 @@ describe('prince sprites', () => {
       expect(guardColors.has(C.vest)).toBe(false);
     }
   });
+  it('keeps the ivory sleeves and jeweled blue-and-gold robe in animated poses', () => {
+    for (const [state, frame] of [['idle', 0], ['run', 1], ['run', 5], ['ready', 0]] as const) {
+      const colors = new Set(rasterize(spriteFor(state, frame, 4).pose).runs.map((run) => run.c));
+      for (const color of [C.tunic, C.vest, C.wrap, C.hilt, C.gem]) expect(colors.has(color), `${state} ${frame}`).toBe(true);
+    }
+  });
 
   it.each(['prince', 'guard'] as const)('%s frames fit inside the canvas and draw something', (look) => {
     for (const state of STATES) {

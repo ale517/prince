@@ -29,7 +29,7 @@
 - Naming: `player_run_01`, `guard_strike_03`, `tile_floor`, `obj_spikes_up`...
 - Animation table lives in `src/anim/animations.ts` (key, frames, frameRate 12, repeat).
 - Rendering: `pixelArt: true`, base resolution 320x200 (scaled x6 = 1920x1200); fighters use six sprite pixels per world pixel. The gameplay camera fits a 12-tile room at 90% of the viewport width; menus and HUD remain at full scale.
-- The prince wears a patterned royal robe and crown; the guard wears blue sleeves, bronze scale armor, a red helmet and a decorative shield. The shield does not change combat mechanics.
+- The prince wears a gold Persian-inspired robe with ivory sleeves, blue embroidered trim and turquoise jewels; the guard wears blue sleeves, bronze scale armor, a red helmet and a decorative shield. The shield does not change combat mechanics.
 - The prince's procedural poses use cached subframes and his horizontal position is interpolated between 12 Hz simulation ticks; pausing freezes both without changing gameplay timing.
 - Guards use the prince's walking and combat poses, with animation frames driven by their own movement and combat actions.
 - Torches flicker and illuminate the environment using Phaser WebGL lights, with a Canvas darkness-overlay fallback. Prince and guard silhouettes cast stylized wall shadows away from the nearest torch; these are visual effects, not collision-aware shadows.
