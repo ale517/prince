@@ -1,6 +1,6 @@
 import type { Run } from '../art/pixelBuffer';
 
-export const TORCH_X = [27, 139, 253, 365] as const;
+export const TORCH_X = [22, 136, 250, 358] as const;
 
 export interface TorchLighting {
   color: number;

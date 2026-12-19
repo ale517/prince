@@ -25,7 +25,7 @@ const ROOM_WIDTH = SCREEN_TILES_W * TILE_SIZE;
 const ROOM_TOP = 20;
 const ROOM_HEIGHT = VIEW_Y + (SCREEN_TILES_H - 1) * TILE_SIZE + SLAB_Y - ROOM_TOP;
 const LIGHTING_HEIGHT = ROOM_HEIGHT + FLOOR_H / SCALE;
-const TORCH_Y = ROOM_TOP + 72;
+const TORCH_Y = ROOM_TOP + 94;
 const LIGHT_RADIUS = 110;
 const LIGHT_INTENSITY = 0.9;
 const LIGHT_COLOR = 0xffffff;
@@ -426,7 +426,7 @@ export class GameScene extends Phaser.Scene {
     this.updateTorchLighting();
     this.poolUsed = 0;
     for (const x of TORCH_X) {
-      const y = ROOM_TOP + 70;
+      const y = TORCH_Y - 2;
       this.put('torch', x - 3, y, -1);
       this.drawFlame(x, y + 2, x);
     }
